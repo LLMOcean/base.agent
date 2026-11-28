@@ -19,6 +19,7 @@ pub struct MemoryChannel {
     next_id: AtomicU64,
     peers: std::sync::Mutex<Vec<PeerAgent>>,
     card: std::sync::Mutex<Option<serde_json::Value>>,
+    edits: std::sync::Mutex<Vec<(MessageId, Outgoing)>>,
 }
 
 /// Test-side handle of a [`MemoryChannel`].
@@ -48,6 +49,7 @@ impl MemoryChannel {
             next_id: AtomicU64::new(1),
             peers: Default::default(),
             card: Default::default(),
+            edits: Default::default(),
         });
         let handle = MemoryHandle {
             inbound: in_tx,
@@ -69,6 +71,14 @@ impl MemoryChannel {
     /// The card the runtime published, if any.
     pub fn published_card(&self) -> Option<serde_json::Value> {
         self.card
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Edits made so far, in order (only with `Capabilities::edits`).
+    pub fn edits(&self) -> Vec<(MessageId, Outgoing)> {
+        self.edits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -124,6 +134,14 @@ impl ChannelAdapter for MemoryChannel {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone())
+    }
+
+    async fn edit(&self, id: &MessageId, out: Outgoing) -> Result<()> {
+        self.edits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((id.clone(), out));
+        Ok(())
     }
 
     async fn direct_conversation(&self, user_id: &str) -> Result<ConversationId> {

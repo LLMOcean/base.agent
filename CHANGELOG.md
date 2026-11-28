@@ -6,6 +6,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 ## [Unreleased]
 
 ### Added
+- M6 LLM + MCP: `agent-llm` (Claude over the Messages API via raw HTTP: SSE streaming with
+  blocks kept verbatim, tool loop with append-only history and the mid-output fallback echo
+  rule, eager tool-input streaming with strict JSON parse + schema check, refusal/max_tokens
+  handling that never runs that turn's tools, retries with `retry-after`, prompt caching,
+  `fallbacks: "default"`; default `claude-opus-5-5`, effort `medium`), `LlmHandler` (streams
+  the reply by editing one message, tool status line, one reply on channels without edits or
+  for tasks), `agent-mcp` (stdio and streamable-HTTP MCP servers via `rmcp`, tools exposed as
+  `<server>__<tool>`), `examples/llm-agent` with `mcp-demo-server`.
+- `TurnContext::sent_messages()`: messages a handler sends itself (incl. edits) are added to the
+  conversation history.
+- `MemoryChannel` records edits.
+- Dev users `e2e-llm`, `llm-agent`.
 - M5 agent-to-agent: `agent_core::a2a` (`AgentMessage` task/task_status, `PeerAgent`,
   `TaskClient`); `Router::task(skill, handler)`; `TurnContext::{task, peers, find_peer,
   request}`; runtime task broker (statuses delivered to the waiting request only if they come

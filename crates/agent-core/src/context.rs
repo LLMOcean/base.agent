@@ -21,6 +21,9 @@ pub struct TurnContext {
     channel: Arc<dyn ChannelAdapter>,
     history: Vec<HistoryEntry>,
     tasks: Option<Arc<dyn TaskClient>>,
+    /// Messages sent directly by the handler (in order; edits update the entry). The runtime
+    /// adds them to the conversation history after the handler returns.
+    sent: std::sync::Mutex<Vec<(MessageId, Outgoing)>>,
     /// Command parsed by the router, if a command route matched.
     pub command: Option<Command>,
     /// The task, if this message is a task from another agent (set by the runtime).
@@ -35,6 +38,7 @@ impl TurnContext {
             channel,
             history: Vec::new(),
             tasks: None,
+            sent: std::sync::Mutex::default(),
             command: None,
             task: None,
         }
@@ -101,17 +105,34 @@ impl TurnContext {
 
     /// Send a reply immediately (e.g. progress messages), in addition to the handler's [`Reply`](crate::Reply).
     pub async fn send_reply(&self, msg: &Envelope, content: Content) -> Result<MessageId> {
-        self.channel.send(Outgoing::reply_to(msg, content)).await
+        self.send(Outgoing::reply_to(msg, content)).await
     }
 
     /// Send an arbitrary message on the originating channel.
     pub async fn send(&self, out: Outgoing) -> Result<MessageId> {
-        self.channel.send(out).await
+        let id = self.channel.send(out.clone()).await?;
+        self.sent_lock().push((id.clone(), out));
+        Ok(id)
     }
 
     /// Edit a message previously sent on the originating channel (for streaming replies).
     pub async fn edit(&self, id: &MessageId, out: Outgoing) -> Result<()> {
-        self.channel.edit(id, out).await
+        self.channel.edit(id, out.clone()).await?;
+        if let Some(entry) = self.sent_lock().iter_mut().find(|(sent, _)| sent == id) {
+            entry.1 = out;
+        }
+        Ok(())
+    }
+
+    /// Messages this handler sent directly, with their latest content (edits applied).
+    pub fn sent_messages(&self) -> Vec<(MessageId, Outgoing)> {
+        self.sent_lock().clone()
+    }
+
+    fn sent_lock(&self) -> std::sync::MutexGuard<'_, Vec<(MessageId, Outgoing)>> {
+        self.sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Toggle the typing indicator in the message's conversation.

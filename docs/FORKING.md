@@ -100,6 +100,33 @@ if let Some(peer) = ctx.find_peer("translate").await? {
 Each agent needs **its own Matrix account**; two processes on one account delete each other's
 devices.
 
+### Using Claude (and MCP tools)
+
+```toml
+# agent/Cargo.toml
+agent-llm.workspace = true
+agent-mcp.workspace = true      # only for MCP tools
+```
+
+```rust
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub struct MyConfig { pub llm: agent_llm::LlmConfig, pub mcp: agent_mcp::McpConfig }
+
+// in init():
+let provider = Arc::new(agent_llm::AnthropicClient::new(&cfg.llm)?);
+let mcp = agent_mcp::McpTools::connect(&cfg.mcp).await?;   // keep `mcp` alive in your agent
+let mut tools = agent_llm::ToolSet::new();
+tools.extend(mcp.tools());                                  // + your own `impl Tool`s
+let llm = agent_llm::LlmHandler::new(provider, tools, &cfg.llm);
+
+// in routes():
+r.mention(llm.clone()).command("ask", llm.clone()).task("chat", llm);
+```
+
+Replies stream by editing one message. The API key comes from `ANTHROPIC_API_KEY`. Full example:
+[`examples/llm-agent`](../examples/llm-agent).
+
 ## 4. Keeping up with upstream
 
 ```bash

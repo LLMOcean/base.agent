@@ -9,6 +9,7 @@ Fork this repo to build a new agent.
 - This fork's agent: [`agent/README.md`](agent/README.md)
 - **Start a new agent:** [`docs/FORKING.md`](docs/FORKING.md) — fork, `scripts/new-agent.sh`, stay in sync
 - Agents talking to agents: [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — registry room, tasks
+- LLM agents (Claude + MCP tools, streaming replies): [`examples/llm-agent`](examples/llm-agent)
 
 ## Quick start
 
@@ -80,6 +81,9 @@ starts over the same way.
 | `crates/channel-cli` | upstream | Terminal + in-memory test channels |
 | `crates/agent-telemetry` | upstream | Logs (text/JSON), OTLP traces, Prometheus metrics |
 | `crates/channel-matrix` | upstream | Matrix adapter (E2EE, crypto-only store) |
+| `crates/agent-llm` | upstream | Optional: Claude client, tool loop, streaming `LlmHandler` |
+| `crates/agent-mcp` | upstream | Optional: MCP servers' tools as LLM tools |
+| `examples/llm-agent` | upstream | Example LLM agent + `mcp-demo-server` |
 | `deploy/` | upstream | Dockerfile; dev stack: Synapse, Element, Jaeger, `dev.sh` |
 | `agent/` | **fork** | Your agent |
 | `config/agent.yaml` | **fork** | Your agent's config |

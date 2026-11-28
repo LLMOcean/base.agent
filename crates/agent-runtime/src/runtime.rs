@@ -440,6 +440,13 @@ async fn process(
             .run(&mut ctx, &env, &shared.router)
             .instrument(tracing::info_span!("handle"))
             .await;
+        // Replies the handler sent itself (e.g. streamed) belong in the history too.
+        for (id, out) in ctx.sent_messages() {
+            shared
+                .context
+                .push(key, HistoryEntry::outbound(&shared.identity, id, &out));
+        }
+
         // A task always gets a status back: the handler's result becomes its output.
         let reply = match &task {
             Some(task) => Ok(Reply::Message(

@@ -54,8 +54,10 @@ breaking change to the public API (`agent_core::prelude`, the `Agent`/`Handler`/
    completions, unless behind an explicit debug flag that is off by default and documented.
 4. **No secrets in the repo.** Tokens, passwords and keys come from environment variables or a
    secret manager. Never commit `.env`, crypto stores, or real `config/agent.yaml` secrets.
-5. **LLM is optional.** LLM and MCP code lives in feature-gated crates (`llm`, `mcp`). Core crates
-   must compile and work with no LLM features enabled.
+5. **LLM is optional.** LLM and MCP code lives in its own crates (`agent-llm`, `agent-mcp`) that an
+   agent depends on only if it uses them. Core crates must compile and work without them.
+   `agent-llm` sends conversation text to the model provider — that is its purpose — but never
+   logs prompts, completions or tool inputs/outputs (metadata only: tokens, timings, tool names).
 6. **One process = one agent = one Matrix identity.** Do not add multi-agent hosting in one process.
 7. **Channel independence.** `agent-core` must not depend on any channel crate. Handlers see only
    `Envelope`/`TurnContext`, never platform-specific types.
@@ -85,6 +87,7 @@ cargo run -p agent -- --channel cli            # chat with the agent locally
 ./deploy/dev.sh up-all                         # + Jaeger (:16686) and the agent container (:8090)
 docker build -f deploy/Dockerfile -t my-agent .  # agent image
 cargo test -p agent-runtime --test matrix_e2e -- --ignored   # E2EE test against the dev stack
+cargo test -p llm-agent --test matrix_e2e -- --ignored        # LLM streaming on Matrix (mock Claude)
 ```
 
 All of fmt, clippy and tests must pass before a change is considered done.
@@ -106,6 +109,12 @@ All of fmt, clippy and tests must pass before a change is considered done.
   `r.task("<skill-id>", Handler)`; the handler reads `ctx.task` and its reply becomes the output.
 - **Use another agent (fork):** `ctx.find_peer("<skill>")`, then `ctx.request(&peer.user_id,
   skill, input, timeout)`. A `Failed` status is a normal result, not an error.
+- **LLM agent (fork):** depend on `agent-llm` (+ `agent-mcp` for MCP tools), embed `LlmConfig` /
+  `McpConfig` in your `Agent::Config`, register `LlmHandler` as mention/command/task route. See
+  `examples/llm-agent`. Claude via raw HTTP (no official Rust SDK): default model
+  `claude-opus-5-5`, effort set explicitly, server-side refusal fallbacks on, streaming on, no
+  `temperature`/`thinking` fields, tool inputs validated before running. Tests use the mock API
+  in `examples/llm-agent/tests/common`; never call the real API from `cargo test`.
 - **Matrix tests:** every e2e test uses its own Matrix accounts (agents delete their account's
   old devices, so shared accounts break parallel tests).
 - **Add a channel adapter (upstream):** new crate `crates/channel-<name>`, implement

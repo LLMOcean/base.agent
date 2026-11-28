@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "agent"]
+members = ["crates/*", "agent", "examples/*"]
 default-members = ["agent"]
 
 [workspace.package]
@@ -14,6 +14,8 @@ publish = false
 # Framework crates
 agent-context = { path = "crates/agent-context" }
 agent-core = { path = "crates/agent-core" }
+agent-llm = { path = "crates/agent-llm" }
+agent-mcp = { path = "crates/agent-mcp" }
 agent-runtime = { path = "crates/agent-runtime" }
 agent-telemetry = { path = "crates/agent-telemetry" }
 channel-cli = { path = "crates/channel-cli" }
@@ -34,6 +36,7 @@ opentelemetry = "0.33"
 opentelemetry_sdk = { version = "0.33", features = ["trace"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
 prometheus-client = "0.26"
+rmcp = { version = "3.12", default-features = false }
 moka = { version = "0.12", features = ["sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

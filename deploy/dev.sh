@@ -27,6 +27,8 @@ USERS=(
   "e2e-agent:e2e-agent-dev-password:no"
   "e2e-asker:e2e-asker-dev-password:no"
   "e2e-peer:e2e-peer-dev-password:no"
+  "e2e-llm:e2e-llm-dev-password:no"
+  "llm-agent:llm-agent-dev-password:no"
 )
 [[ $AGENT == echo-agent ]] || USERS+=("$AGENT:$AGENT_DEV_PASSWORD:no")
 
