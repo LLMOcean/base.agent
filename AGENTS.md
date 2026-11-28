@@ -35,8 +35,10 @@ breaking change to the public API (`agent_core::prelude`, the `Agent`/`Handler`/
 
 1. **No message persistence.** Never write message content (text, attachments, payloads) to disk,
    a database, or any external store. Conversation context is in-memory only, bounded by TTL and size.
-2. **Matrix store is crypto-only.** The SQLite store holds encryption keys and device identity only.
-   Room state stays in memory; the persistent event cache stays disabled. Do not change this.
+2. **Matrix store is crypto-only.** The SQLite store holds encryption keys and device identity only
+   (plus a `device_id` file). Room state, event cache and media stay in memory: never enable
+   matrix-sdk's `sqlite` feature or `sqlite_store()`. Never reuse a device ID with a new store
+   (device keys can't change); a new store gets a new device. Do not change this.
 3. **Never log message content.** Logs, traces, metrics and audit records carry metadata only
    (IDs, sender ID, channel, handler, outcome, latency). No message bodies, no LLM prompts or
    completions, unless behind an explicit debug flag that is off by default and documented.
@@ -68,7 +70,9 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo test --workspace --no-default-features   # core must work without optional features
 cargo run -p agent -- --channel cli            # chat with the agent locally
-docker compose -f deploy/docker-compose.yml up # local Matrix + Element + NATS + Mattermost + Jaeger
+./deploy/dev.sh up                             # local Synapse (:8018) + Element (:8088), dev users
+./deploy/dev.sh agent                          # run the agent on Matrix with dev secrets
+cargo test -p agent-runtime --test matrix_e2e -- --ignored   # E2EE test against the dev stack
 ```
 
 All of fmt, clippy and tests must pass before a change is considered done.

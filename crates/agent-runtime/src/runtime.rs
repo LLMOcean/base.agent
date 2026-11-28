@@ -52,6 +52,20 @@ pub async fn run_with<A: Agent>(
         context,
     } = settings;
 
+    // Connect every channel first (fail fast) and learn the agent's own user IDs.
+    let mut identity = identity;
+    for channel in &channels {
+        channel
+            .connect()
+            .await
+            .map_err(|e| anyhow::anyhow!("connecting channel `{}`: {e}", channel.id()))?;
+        if let Some(user_id) = channel.user_id()
+            && !identity.user_ids.contains(&user_id)
+        {
+            identity.user_ids.push(user_id);
+        }
+    }
+
     let identity = Arc::new(identity);
     let agent = A::init(agent_config, &InitContext::new((*identity).clone())).await?;
     let card = agent.card();

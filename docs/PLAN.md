@@ -117,11 +117,13 @@ async fn main() -> anyhow::Result<()> {
 | Message content / history | **No** — in-memory only, TTL + size cap | Process memory | Policy |
 | Dedupe IDs | In-memory, TTL | Process memory | At-least-once delivery |
 | Matrix crypto keys / device identity | **Yes (required)** | Encrypted SQLite crypto store | Otherwise new device every restart, cannot decrypt, needs re-verification |
-| Matrix sync token | Yes | Small state file | Avoid replaying old events on restart |
+| Matrix sync token | **No** | — | Initial sync rebuilds state; only messages sent after start are handled (no replay) |
+| Matrix device ID | Yes | `device_id` file next to the crypto store | The device belongs to the store; a new store gets a new device |
 | Config / secrets | Yes | Env vars / config / secret manager | |
 
-- `matrix-sdk` is configured with a **crypto-only** SQLite store, an in-memory state store,
-  and the persistent event cache disabled.
+- `matrix-sdk` is configured with a **crypto-only** SQLite store (`matrix-sdk-sqlite` with only
+  `crypto-store`); state, event cache and media use the in-memory defaults.
+- Trade-off: messages sent while the agent is offline are not handled after restart.
 - A test inspects the store after a conversation and asserts no message plaintext is present.
 - Ephemeral context: per conversation, last N messages or T minutes (default 20 / 30 min).
   Lost on restart by design. If an agent needs more, it re-reads room history from the server.
@@ -230,8 +232,8 @@ pub trait Middleware: Send + Sync {
 |---|---|---|
 | M0 ✅ | Workspace skeleton, core types/traits, `Agent` trait, runtime, CLI adapter, echo agent in `agent/` | `cargo run -p agent` echoes in terminal |
 | M1 ✅ | Pipeline: dedupe, filters, router, command handler, ephemeral context | Unit tests: duplicates dropped, context expires |
-| M2 | Matrix adapter with E2EE, crypto-only store, auto-join, threads | Echo works in an **encrypted** Element room, survives restart, store has no plaintext |
-| M3 | Telemetry, health + agent-card HTTP, graceful shutdown, Dockerfile + compose dev stack | Traces in Jaeger; `docker compose up` gives a working stack |
+| M2 ✅ | Matrix adapter with E2EE, crypto-only store, auto-join, threads | Echo works in an **encrypted** Element room, survives restart, store has no plaintext |
+| M3 | Telemetry, health + agent-card HTTP, Dockerfile (compose dev stack with Synapse + Element done in M2) | Traces in Jaeger; agent image runs against the dev stack |
 | M4 | Fork tooling: `new-agent.sh`, CI workflow, fork docs, verified upstream merge | A test fork is created, renamed, runs, and merges upstream cleanly |
 | M5 | Agent-card state events, registry room, agent-to-agent structured messages | Two agents discover each other and exchange a task |
 | M6 | LLM + MCP crates, streaming via edits | LLM agent answers in Element and uses an MCP tool |

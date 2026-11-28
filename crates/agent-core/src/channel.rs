@@ -37,6 +37,18 @@ pub trait ChannelAdapter: Send + Sync {
     /// Features this channel supports.
     fn capabilities(&self) -> Capabilities;
 
+    /// Connect and authenticate. Called once by the runtime before [`run`](Self::run), so
+    /// bad credentials fail fast at startup. Default: nothing to do.
+    async fn connect(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// The agent's own user ID on this channel, once connected (e.g. `@echo-agent:example.org`).
+    /// The runtime adds it to the agent identity for loop protection and mention detection.
+    fn user_id(&self) -> Option<String> {
+        None
+    }
+
     /// Receive messages and forward them to `tx` until `shutdown` is cancelled or the
     /// source ends. Returning `Ok(())` means the channel finished cleanly.
     async fn run(&self, tx: mpsc::Sender<Envelope>, shutdown: CancellationToken) -> Result<()>;

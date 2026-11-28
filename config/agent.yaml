@@ -8,6 +8,13 @@ identity:
 channels:
   cli:
     enabled: true
+  matrix:
+    enabled: false                     # ./deploy/dev.sh agent enables it
+    homeserver: http://localhost:8018  # local dev stack (deploy/docker-compose.yml)
+    user: "@echo-agent:localhost"
+    store_path: data/matrix
+    invite_allowlist: ["*:localhost"]
+    # password / store_passphrase: BASE_AGENT__CHANNELS__MATRIX__PASSWORD, ..._STORE_PASSPHRASE
 
 agent:
   prefix: ""

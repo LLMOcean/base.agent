@@ -1,0 +1,21 @@
+[package]
+name = "channel-matrix"
+description = "Matrix channel adapter for base-agent (E2EE, crypto-only persistent store)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent-core.workspace = true
+async-trait.workspace = true
+matrix-sdk.workspace = true
+matrix-sdk-sqlite.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

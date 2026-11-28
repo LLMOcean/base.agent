@@ -61,9 +61,16 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
     run_with::<A>(identity, cfg.agent, channels, settings, shutdown).await
 }
 
+/// Default log filter when `RUST_LOG` is unset. matrix-sdk logs routine 404s (e.g. missing
+/// account data) at ERROR in its HTTP client; our adapter reports real failures itself.
+const DEFAULT_LOG_FILTER: &str = "info,matrix_sdk=warn,matrix_sdk_base=warn,\
+    matrix_sdk_crypto=warn,matrix_sdk_common=warn,matrix_sdk::http_client=off,\
+    matrix_sdk::latest_events=off";
+
 /// Logs go to stderr so stdout stays clean for the CLI channel. Filter with `RUST_LOG`.
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
@@ -75,7 +82,7 @@ fn build_channels(
     only: &[String],
     identity: &AgentIdentity,
 ) -> anyhow::Result<Vec<Arc<dyn ChannelAdapter>>> {
-    const KNOWN: &[&str] = &["cli"];
+    const KNOWN: &[&str] = &["cli", "matrix"];
     if let Some(unknown) = only.iter().find(|c| !KNOWN.contains(&c.as_str())) {
         anyhow::bail!("unknown channel `{unknown}` (known: {})", KNOWN.join(", "));
     }
@@ -99,8 +106,29 @@ fn build_channels(
         anyhow::bail!("channel `cli` requested but the `cli` feature is disabled");
     }
 
+    if wanted("matrix", matrix_enabled(cfg)) {
+        #[cfg(feature = "matrix")]
+        channels.push(Arc::new(channel_matrix::MatrixChannel::new(
+            cfg.matrix.clone(),
+        )?));
+        #[cfg(not(feature = "matrix"))]
+        anyhow::bail!("channel `matrix` requested but the `matrix` feature is disabled");
+    }
+
     let _ = identity; // used by channels behind features
     Ok(channels)
+}
+
+fn matrix_enabled(cfg: &config::ChannelsConfig) -> bool {
+    #[cfg(feature = "matrix")]
+    {
+        cfg.matrix.enabled
+    }
+    #[cfg(not(feature = "matrix"))]
+    {
+        let _ = cfg;
+        false
+    }
 }
 
 async fn shutdown_on_signal(token: CancellationToken) {

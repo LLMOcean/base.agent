@@ -6,7 +6,7 @@ default-members = ["agent"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.96"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -16,6 +16,7 @@ agent-context = { path = "crates/agent-context" }
 agent-core = { path = "crates/agent-core" }
 agent-runtime = { path = "crates/agent-runtime" }
 channel-cli = { path = "crates/channel-cli" }
+channel-matrix = { path = "crates/channel-matrix" }
 
 # Third party
 anyhow = "1"
@@ -23,6 +24,10 @@ async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive", "env"] }
 figment = { version = "0.10", features = ["yaml", "env"] }
+# Matrix: no `sqlite` feature on matrix-sdk (it would persist state/events); the crypto store
+# comes from matrix-sdk-sqlite with only `crypto-store` enabled.
+matrix-sdk = { version = "0.20", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "rustls-aws-lc-rs", "markdown"] }
+matrix-sdk-sqlite = { version = "0.20", default-features = false, features = ["crypto-store", "bundled"] }
 moka = { version = "0.12", features = ["sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

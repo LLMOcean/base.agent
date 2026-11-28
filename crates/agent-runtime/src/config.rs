@@ -104,6 +104,9 @@ impl From<IdentityConfig> for AgentIdentity {
 pub struct ChannelsConfig {
     #[serde(default)]
     pub cli: CliConfig,
+    #[cfg(feature = "matrix")]
+    #[serde(default)]
+    pub matrix: channel_matrix::MatrixConfig,
 }
 
 /// `channels.cli:` section.

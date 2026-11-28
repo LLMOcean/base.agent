@@ -1,0 +1,59 @@
+# Local development stack: Synapse (Matrix homeserver) + Element Web.
+#
+#   ./deploy/dev.sh up       # start and create dev users
+#   ./deploy/dev.sh down     # stop (keeps data)   |   ./deploy/dev.sh reset  # wipe data
+#
+# Synapse:  http://localhost:8018   (server name: localhost)
+# Element:  http://localhost:8088
+#
+# Ports are deliberately not 8008/8080 so this can run next to another local Matrix stack.
+# DEV ONLY: fixed secrets, SQLite, relaxed rate limits. Never expose this to a network.
+
+name: base-agent-dev
+
+services:
+  # One-shot: generate the signing key into the data volume and fix ownership.
+  synapse-init:
+    image: matrixdotorg/synapse:v1.166.0
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        python -m synapse.app.homeserver -c /config/homeserver.yaml --generate-keys &&
+        chown -R 991:991 /data
+    volumes:
+      - ./synapse/homeserver.yaml:/config/homeserver.yaml:ro
+      - ./synapse/log.config:/config/log.config:ro
+      - synapse-data:/data
+
+  synapse:
+    image: matrixdotorg/synapse:v1.166.0
+    user: "991:991"
+    entrypoint: ["python", "-m", "synapse.app.homeserver", "-c", "/config/homeserver.yaml"]
+    depends_on:
+      synapse-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./synapse/homeserver.yaml:/config/homeserver.yaml:ro
+      - ./synapse/log.config:/config/log.config:ro
+      - synapse-data:/data
+    ports:
+      - "127.0.0.1:8018:8008"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8008/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  element:
+    image: vectorim/element-web:v1.12.36
+    volumes:
+      - ./element/config.json:/app/config.json:ro
+    ports:
+      - "127.0.0.1:8088:80"
+    depends_on:
+      synapse:
+        condition: service_healthy
+
+volumes:
+  synapse-data:

@@ -11,6 +11,20 @@ identity:
 channels:
   cli:
     enabled: true          # chat with the agent on stdin/stdout
+  matrix:
+    enabled: false
+    homeserver: https://matrix.example.org
+    user: "@echo-agent:example.org"   # or just the localpart
+    device_name: base-agent           # also used to find the agent's old devices for cleanup
+    store_path: data/matrix           # crypto-only SQLite store (keys + device id, no messages)
+    # device_id: ABCDEFGHIJ           # only with access_token; password login creates/reuses one
+    invite_allowlist: []              # "@user:server", "*:server" or "*"; empty = reject invites
+    cross_signing: true               # sign the agent's device (needs password)
+    msgtype: text                     # text | notice
+    sync_timeout_secs: 30
+    # Secrets via environment only:
+    #   BASE_AGENT__CHANNELS__MATRIX__PASSWORD          (or ..._ACCESS_TOKEN + device_id)
+    #   BASE_AGENT__CHANNELS__MATRIX__STORE_PASSPHRASE  (encrypts the crypto store; required)
 
 runtime:
   queue_size: 256              # inbound queue shared by all channels (backpressure when full)
