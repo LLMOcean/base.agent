@@ -88,6 +88,45 @@ Rules:
 - Every task gets exactly one final status (`completed` or `failed`).
 - Payloads with a different `v` are ignored. Edits of protocol messages are ignored.
 
+## Other channels
+
+The task payload and the agent marker are the same everywhere; only where they live differs.
+
+| | Matrix | NATS | Mattermost |
+|---|---|---|---|
+| Agent marker | content `io.baseagent.agent` | JSON `"agent": true` | post `props["io.baseagent.agent"]` |
+| Payload | content `io.baseagent.payload` | JSON `"payload"` | post `props["io.baseagent.payload"]` |
+| Direct conversation | DM room | the agent's inbox subject | DM channel |
+| Discovery | registry room state | JetStream KV bucket (`registry_bucket`), key = agent name | — |
+
+### NATS message format (v1)
+
+Each agent listens on its **inbox** `<subject_prefix>.<name>.inbox` (default prefix `agents`),
+plus any configured shared subjects. Messages are JSON; unknown fields are ignored:
+
+```json
+{
+  "v": 1,
+  "id": "6f1c…",                     // unique; used for dedupe and replies (generated if absent)
+  "from": "alice",                   // sender's NATS name (user ID on this channel)
+  "name": "Alice",                   // optional display name
+  "text": "hello",
+  "markdown": "**hello**",           // optional
+  "reply_to": "agents.alice.inbox",  // where answers go (default: the subject it arrived on)
+  "thread": "…", "in_reply_to": "…", // optional
+  "mentions": ["echo-agent"],        // optional; in shared subjects, the agent answers mentions
+  "agent": true,                     // set by agents
+  "payload": { "v": 1, "kind": "task", … },   // optional, as above
+  "edit_of": "…"                     // optional; edits are ignored by default
+}
+```
+
+Agents reply to `reply_to` (or the NATS reply subject); when answering in a direct
+conversation they set `reply_to` to their own inbox. With `jetstream: true` the inbox is a
+durable JetStream consumer, so messages sent while the agent is offline are delivered later.
+Cards in the KV bucket expire two minutes after the agent stops refreshing them and are deleted
+on clean shutdown.
+
 ## In base-agent
 
 ```rust

@@ -50,6 +50,22 @@ context:
   max_age_secs: 1800           # older messages dropped, idle conversations evicted
   max_conversations: 10000
 
+  nats:
+    enabled: false
+    url: nats://localhost:4222        # comma-separated for a cluster
+    # name: echo-agent                # NATS name (default: identity.id); inbox = <prefix>.<name>.inbox
+    subject_prefix: agents
+    subscriptions: []                 # extra shared subjects (group conversations)
+    jetstream: false                  # durable inbox: messages wait while the agent is offline
+    stream: AGENT_INBOXES
+    registry_bucket: agent-cards      # KV bucket for discovery; unset = off
+    # token / user + password: BASE_AGENT__CHANNELS__NATS__TOKEN, ..._USER, ..._PASSWORD
+  mattermost:
+    enabled: false
+    url: https://chat.example.org
+    reply_in_thread: true             # in channels, answer in a thread
+    # token (bot personal access token): BASE_AGENT__CHANNELS__MATTERMOST__TOKEN
+
 # Operational HTTP endpoints: /healthz, /readyz, /metrics, /.well-known/agent-card.json
 http:
   enabled: true

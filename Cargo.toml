@@ -20,10 +20,15 @@ agent-runtime = { path = "crates/agent-runtime" }
 agent-telemetry = { path = "crates/agent-telemetry" }
 channel-cli = { path = "crates/channel-cli" }
 channel-matrix = { path = "crates/channel-matrix" }
+channel-mattermost = { path = "crates/channel-mattermost" }
+channel-nats = { path = "crates/channel-nats" }
 
 # Third party
 anyhow = "1"
 async-trait = "0.1"
+# aws-lc-rs, not ring: matrix-sdk already uses aws-lc-rs, and two rustls providers in one
+# binary make rustls refuse to pick a default (runtime panic on the first TLS connection).
+async-nats = { version = "0.53", default-features = false, features = ["aws-lc-rs", "jetstream", "kv", "server_2_10"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -43,6 +48,7 @@ serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "io-std", "io-util", "time"] }
 tokio-util = "0.7"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 tracing-opentelemetry = "0.34"

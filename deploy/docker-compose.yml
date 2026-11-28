@@ -1,4 +1,5 @@
-# Local development stack: Synapse (Matrix homeserver) + Element Web, plus optional profiles:
+# Local development stack: Synapse (Matrix homeserver) + Element Web + NATS, plus profiles:
+#   mattermost     Mattermost + Postgres (http://localhost:8065; ./deploy/dev.sh mattermost)
 #   observability  Jaeger (traces UI http://localhost:16686, OTLP :4317/:4318)
 #   agent          Jaeger + the agent itself, built from deploy/Dockerfile
 #
@@ -8,6 +9,7 @@
 #
 # Synapse:  http://localhost:8018   (server name: localhost)
 # Element:  http://localhost:8088
+# NATS:     nats://localhost:4222 (JetStream on; monitoring http://localhost:8222)
 # Agent:    http://localhost:8090/readyz, /metrics, /.well-known/agent-card.json
 #
 # Ports are deliberately not 8008/8080 so this can run next to another local Matrix stack.
@@ -59,6 +61,51 @@ services:
       synapse:
         condition: service_healthy
 
+  nats:
+    image: nats:2.15.3
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes:
+      - nats-data:/data
+    ports:
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+
+  mattermost-db:
+    image: postgres:16
+    profiles: [mattermost]
+    environment:
+      POSTGRES_USER: mmuser
+      POSTGRES_PASSWORD: mmuser-dev-password
+      POSTGRES_DB: mattermost
+    volumes:
+      - mattermost-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "mmuser", "-d", "mattermost"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  mattermost:
+    image: mattermost/mattermost-team-edition:11.11.5
+    profiles: [mattermost]
+    depends_on:
+      mattermost-db:
+        condition: service_healthy
+    environment:
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+      MM_SQLSETTINGS_DATASOURCE: postgres://mmuser:mmuser-dev-password@mattermost-db:5432/mattermost?sslmode=disable
+      MM_SERVICESETTINGS_SITEURL: http://localhost:8065
+      MM_SERVICESETTINGS_ENABLELOCALMODE: "true"
+      MM_SERVICESETTINGS_ENABLEBOTACCOUNTCREATION: "true"
+      MM_SERVICESETTINGS_ENABLEUSERACCESSTOKENS: "true"
+      MM_RATELIMITSETTINGS_ENABLE: "false"
+      MM_LOGSETTINGS_CONSOLELEVEL: WARN
+      MM_PLUGINSETTINGS_ENABLE: "false"
+    volumes:
+      - mattermost-data:/mattermost/data
+    ports:
+      - "127.0.0.1:8065:8065"
+
   jaeger:
     image: jaegertracing/jaeger:2.23.0
     profiles: [observability, agent]
@@ -87,6 +134,8 @@ services:
       # DEV ONLY secrets, matching dev.sh users (dev.sh exports AGENT_DEV_PASSWORD).
       BASE_AGENT__CHANNELS__MATRIX__PASSWORD: ${AGENT_DEV_PASSWORD:-echo-agent-dev-password}
       BASE_AGENT__CHANNELS__MATRIX__STORE_PASSPHRASE: dev-store-passphrase
+      BASE_AGENT__CHANNELS__NATS__ENABLED: "true"
+      BASE_AGENT__CHANNELS__NATS__URL: nats://nats:4222
       BASE_AGENT__TELEMETRY__OTLP_ENDPOINT: http://jaeger:4318
       BASE_AGENT__TELEMETRY__LOG_FORMAT: json
     volumes:
@@ -97,3 +146,6 @@ services:
 volumes:
   synapse-data:
   agent-data:
+  nats-data:
+  mattermost-db:
+  mattermost-data:

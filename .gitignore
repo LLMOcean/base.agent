@@ -8,3 +8,6 @@
 *.sqlite
 *.sqlite3
 *.db
+
+# Dev stack secrets (Mattermost bot tokens)
+/deploy/.dev-secrets

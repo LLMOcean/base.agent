@@ -88,6 +88,8 @@ cargo run -p agent -- --channel cli            # chat with the agent locally
 docker build -f deploy/Dockerfile -t my-agent .  # agent image
 cargo test -p agent-runtime --test matrix_e2e -- --ignored   # E2EE test against the dev stack
 cargo test -p llm-agent --test matrix_e2e -- --ignored        # LLM streaming on Matrix (mock Claude)
+./deploy/dev.sh mattermost                     # + Mattermost (:8065) with bot tokens
+cargo test -p agent-runtime --test channels_e2e -- --ignored  # NATS, Mattermost, all three at once
 ```
 
 All of fmt, clippy and tests must pass before a change is considered done.
@@ -119,7 +121,13 @@ All of fmt, clippy and tests must pass before a change is considered done.
   old devices, so shared accounts break parallel tests).
 - **Add a channel adapter (upstream):** new crate `crates/channel-<name>`, implement
   `ChannelAdapter`, declare honest `Capabilities`, map to/from `Envelope`, add a feature flag in
-  `agent-runtime`, document config keys in `config/agent.example.yaml`.
+  `agent-runtime`, document config keys in `config/agent.example.yaml`. Carry the agent marker
+  and payload (`agent_core::a2a::{AGENT_MARKER, PAYLOAD_FIELD}`) and set `Sender::is_bot` for
+  agent senders; only deliver live messages (no replay after restart) unless the channel has a
+  durable, acked queue; document the binding in `docs/PROTOCOL.md`. See `channel-nats` (simple)
+  and `channel-mattermost` (REST + WebSocket) as templates.
+- **TLS:** all crates must use rustls with the `aws-lc-rs` provider (`cargo tree -i ring` must
+  be empty); two providers in one binary make rustls panic at runtime.
 - **Add agent config (fork):** extend the fork's `Agent::Config` struct; values live under the
   `agent:` section of `config/agent.yaml`.
 

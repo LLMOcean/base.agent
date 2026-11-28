@@ -18,6 +18,15 @@ channels:
     create_registry_room: true          # dev: create it if missing
     # password / store_passphrase: BASE_AGENT__CHANNELS__MATRIX__PASSWORD, ..._STORE_PASSPHRASE
 
+  nats:
+    enabled: false                     # ./deploy/dev.sh agent enables it
+    url: nats://localhost:4222
+    registry_bucket: agent-cards       # discovery via JetStream KV
+  mattermost:
+    enabled: false                     # enabled by dev.sh agent once a bot token exists
+    url: http://localhost:8065
+    # token: BASE_AGENT__CHANNELS__MATTERMOST__TOKEN
+
 http:
   enabled: true
   bind: 127.0.0.1:8090   # /healthz /readyz /metrics /.well-known/agent-card.json

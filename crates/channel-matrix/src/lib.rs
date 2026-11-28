@@ -52,9 +52,9 @@ use tokio_util::sync::CancellationToken;
 pub const MATRIX_CHANNEL: &str = "matrix";
 
 /// Content field carrying structured agent-to-agent payloads.
-pub const PAYLOAD_KEY: &str = "io.baseagent.payload";
+pub const PAYLOAD_KEY: &str = agent_core::a2a::PAYLOAD_FIELD;
 /// Content field marking messages sent by a base-agent agent (loop protection).
-pub const AGENT_MARKER: &str = "io.baseagent.agent";
+pub const AGENT_MARKER: &str = agent_core::a2a::AGENT_MARKER;
 /// State event type of agent cards in the registry room; the state key is the agent's user ID.
 pub const CARD_EVENT: &str = "io.baseagent.agent.card";
 

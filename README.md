@@ -71,6 +71,20 @@ agent starts over with a new device on next start and removes its old devices. I
 was deleted on the server, the agent notices, moves the store to `data/matrix.stale-<time>` and
 starts over the same way.
 
+## Channels
+
+| Channel | Enable (`config/agent.yaml`) | Secrets (env) | Notes |
+|---|---|---|---|
+| Terminal | `channels.cli.enabled` | — | development |
+| Matrix | `channels.matrix.enabled` | `…__MATRIX__PASSWORD`, `…__STORE_PASSPHRASE` | E2EE, edits, threads, discovery |
+| NATS | `channels.nats.enabled` | `…__NATS__TOKEN` (optional) | inbox subjects, JetStream, KV discovery |
+| Mattermost | `channels.mattermost.enabled` | `…__MATTERMOST__TOKEN` | bot token, edits, threads |
+
+One agent can run on any combination at once, without code changes. `./deploy/dev.sh up`
+includes NATS; `./deploy/dev.sh mattermost` adds Mattermost (http://localhost:8065, alice /
+alice-dev-password) with bot accounts and tokens for the dev agents, and `./deploy/dev.sh agent`
+then runs the agent on all channels.
+
 ## Layout
 
 | Path | Owner | What |
@@ -81,6 +95,8 @@ starts over the same way.
 | `crates/channel-cli` | upstream | Terminal + in-memory test channels |
 | `crates/agent-telemetry` | upstream | Logs (text/JSON), OTLP traces, Prometheus metrics |
 | `crates/channel-matrix` | upstream | Matrix adapter (E2EE, crypto-only store) |
+| `crates/channel-nats` | upstream | NATS adapter (inboxes, JetStream, KV registry) |
+| `crates/channel-mattermost` | upstream | Mattermost adapter (REST v4 + WebSocket) |
 | `crates/agent-llm` | upstream | Optional: Claude client, tool loop, streaming `LlmHandler` |
 | `crates/agent-mcp` | upstream | Optional: MCP servers' tools as LLM tools |
 | `examples/llm-agent` | upstream | Example LLM agent + `mcp-demo-server` |

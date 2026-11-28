@@ -24,6 +24,9 @@ pub use error::{Error, Result};
 pub use handler::{Handler, Ignore};
 pub use middleware::{Middleware, MiddlewareStack, Next};
 pub use router::Router;
+
+/// Timestamp type used in envelopes (UTC).
+pub type Timestamp = chrono::DateTime<chrono::Utc>;
 pub use types::{
     AgentIdentity, ChannelId, Content, ConversationId, Envelope, HistoryEntry, MessageId,
     MessageKind, Outgoing, Reply, Sender, ThreadId,

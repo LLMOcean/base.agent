@@ -115,6 +115,12 @@ pub struct ChannelsConfig {
     #[cfg(feature = "matrix")]
     #[serde(default)]
     pub matrix: channel_matrix::MatrixConfig,
+    #[cfg(feature = "nats")]
+    #[serde(default)]
+    pub nats: channel_nats::NatsConfig,
+    #[cfg(feature = "mattermost")]
+    #[serde(default)]
+    pub mattermost: channel_mattermost::MattermostConfig,
 }
 
 /// `channels.cli:` section.

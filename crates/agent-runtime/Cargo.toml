@@ -8,9 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = ["cli", "matrix"]
+default = ["cli", "matrix", "nats", "mattermost"]
 cli = ["dep:channel-cli"]
 matrix = ["dep:channel-matrix"]
+nats = ["dep:channel-nats"]
+mattermost = ["dep:channel-mattermost"]
 
 [dependencies]
 agent-context.workspace = true
@@ -21,6 +23,8 @@ async-trait.workspace = true
 axum.workspace = true
 channel-cli = { workspace = true, optional = true }
 channel-matrix = { workspace = true, optional = true }
+channel-mattermost = { workspace = true, optional = true }
+channel-nats = { workspace = true, optional = true }
 clap.workspace = true
 figment.workspace = true
 serde.workspace = true
@@ -31,6 +35,9 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+async-nats.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 channel-cli.workspace = true
 matrix-sdk = { workspace = true }
 tracing-subscriber.workspace = true
@@ -38,6 +45,10 @@ tracing-subscriber.workspace = true
 [[test]]
 name = "matrix_e2e"
 required-features = ["matrix"]
+
+[[test]]
+name = "channels_e2e"
+required-features = ["matrix", "nats", "mattermost"]
 
 [lints]
 workspace = true

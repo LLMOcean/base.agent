@@ -6,6 +6,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 ## [Unreleased]
 
 ### Added
+- M7 channels: `channel-nats` (inbox subjects `<prefix>.<name>.inbox`, shared subjects, JSON
+  wire format v1, optional durable JetStream inbox with ack, discovery via a JetStream KV bucket
+  with expiring, refreshed cards) and `channel-mattermost` (bot token, WebSocket events with
+  reconnect, REST posts, edits for streaming, threads in channels, typing, DMs for tasks,
+  marker/payload in post props). Default runtime features: `cli`, `matrix`, `nats`,
+  `mattermost`. `agent_core::a2a::{AGENT_MARKER, PAYLOAD_FIELD}`, `agent_core::Timestamp`.
+- Dev stack: NATS 2.15.3 (JetStream) in the default stack; Mattermost 11.11.5 + Postgres 16
+  under the `mattermost` profile; `dev.sh mattermost` creates users, a team, bot accounts and
+  tokens (gitignored); `dev.sh agent` enables NATS and Mattermost.
+- E2E: NATS round trip + dedupe, JetStream offline delivery, KV discovery + task; Mattermost
+  DM, threads, edits; one agent on Matrix + NATS + Mattermost.
 - M6 LLM + MCP: `agent-llm` (Claude over the Messages API via raw HTTP: SSE streaming with
   blocks kept verbatim, tool loop with append-only history and the mid-output fallback echo
   rule, eager tool-input streaming with strict JSON parse + schema check, refusal/max_tokens

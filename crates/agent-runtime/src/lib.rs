@@ -68,14 +68,14 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
 /// and the event cache; the Matrix adapter itself warns about undecryptable *live* messages.
 const DEFAULT_LOG_FILTER: &str = "info,matrix_sdk=warn,matrix_sdk_base=warn,\
     matrix_sdk_crypto=error,matrix_sdk_common=warn,matrix_sdk::http_client=off,\
-    matrix_sdk::latest_events=off,matrix_sdk::event_cache=error";
+    matrix_sdk::latest_events=off,matrix_sdk::event_cache=error,async_nats=warn";
 
 fn build_channels(
     cfg: &config::ChannelsConfig,
     only: &[String],
     identity: &AgentIdentity,
 ) -> anyhow::Result<Vec<Arc<dyn ChannelAdapter>>> {
-    const KNOWN: &[&str] = &["cli", "matrix"];
+    const KNOWN: &[&str] = &["cli", "matrix", "nats", "mattermost"];
     if let Some(unknown) = only.iter().find(|c| !KNOWN.contains(&c.as_str())) {
         anyhow::bail!("unknown channel `{unknown}` (known: {})", KNOWN.join(", "));
     }
@@ -108,6 +108,25 @@ fn build_channels(
         anyhow::bail!("channel `matrix` requested but the `matrix` feature is disabled");
     }
 
+    if wanted("nats", nats_enabled(cfg)) {
+        #[cfg(feature = "nats")]
+        channels.push(Arc::new(channel_nats::NatsChannel::new(
+            cfg.nats.clone(),
+            &identity.id,
+        )?));
+        #[cfg(not(feature = "nats"))]
+        anyhow::bail!("channel `nats` requested but the `nats` feature is disabled");
+    }
+
+    if wanted("mattermost", mattermost_enabled(cfg)) {
+        #[cfg(feature = "mattermost")]
+        channels.push(Arc::new(channel_mattermost::MattermostChannel::new(
+            cfg.mattermost.clone(),
+        )?));
+        #[cfg(not(feature = "mattermost"))]
+        anyhow::bail!("channel `mattermost` requested but the `mattermost` feature is disabled");
+    }
+
     let _ = identity; // used by channels behind features
     Ok(channels)
 }
@@ -118,6 +137,30 @@ fn matrix_enabled(cfg: &config::ChannelsConfig) -> bool {
         cfg.matrix.enabled
     }
     #[cfg(not(feature = "matrix"))]
+    {
+        let _ = cfg;
+        false
+    }
+}
+
+fn nats_enabled(cfg: &config::ChannelsConfig) -> bool {
+    #[cfg(feature = "nats")]
+    {
+        cfg.nats.enabled
+    }
+    #[cfg(not(feature = "nats"))]
+    {
+        let _ = cfg;
+        false
+    }
+}
+
+fn mattermost_enabled(cfg: &config::ChannelsConfig) -> bool {
+    #[cfg(feature = "mattermost")]
+    {
+        cfg.mattermost.enabled
+    }
+    #[cfg(not(feature = "mattermost"))]
     {
         let _ = cfg;
         false

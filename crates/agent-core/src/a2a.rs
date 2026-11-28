@@ -16,6 +16,12 @@ use serde_json::Value;
 
 use crate::{AgentCard, ChannelId, Content, Result};
 
+/// Field (in channel-specific message metadata: Matrix content, Mattermost props) carrying the
+/// structured payload.
+pub const PAYLOAD_FIELD: &str = "io.baseagent.payload";
+/// Field marking a message as sent by a base-agent agent (loop protection).
+pub const AGENT_MARKER: &str = "io.baseagent.agent";
+
 /// Protocol version carried in every payload.
 pub const PROTOCOL_VERSION: u32 = 1;
 
