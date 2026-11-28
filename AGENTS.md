@@ -84,7 +84,8 @@ All of fmt, clippy and tests must pass before a change is considered done.
 ## Common tasks
 
 - **Add a handler (fork):** implement `Handler` in `agent/src/handlers/`, register it in
-  `Agent::routes`.
+  `Agent::routes`. Recent conversation messages are available via `ctx.history()`
+  (in memory only; don't copy them anywhere persistent).
 - **Add a channel adapter (upstream):** new crate `crates/channel-<name>`, implement
   `ChannelAdapter`, declare honest `Capabilities`, map to/from `Envelope`, add a feature flag in
   `agent-runtime`, document config keys in `config/agent.example.yaml`.

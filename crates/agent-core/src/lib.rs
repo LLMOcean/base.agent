@@ -23,17 +23,17 @@ pub use handler::{Handler, Ignore};
 pub use middleware::{Middleware, MiddlewareStack, Next};
 pub use router::Router;
 pub use types::{
-    AgentIdentity, ChannelId, Content, ConversationId, Envelope, MessageId, Outgoing, Reply,
-    Sender, ThreadId,
+    AgentIdentity, ChannelId, Content, ConversationId, Envelope, HistoryEntry, MessageId,
+    MessageKind, Outgoing, Reply, Sender, ThreadId,
 };
 
 /// Everything an agent implementation usually needs.
 pub mod prelude {
     pub use crate::{
         Agent, AgentCard, AgentIdentity, Capabilities, ChannelAdapter, ChannelId, Command, Content,
-        ConversationId, Envelope, Error, Handler, Ignore, InitContext, MessageId, Middleware,
-        MiddlewareStack, Next, Outgoing, Reply, Result, Router, Sender, Skill, ThreadId,
-        TurnContext,
+        ConversationId, Envelope, Error, Handler, HistoryEntry, Ignore, InitContext, MessageId,
+        MessageKind, Middleware, MiddlewareStack, Next, Outgoing, Reply, Result, Router, Sender,
+        Skill, ThreadId, TurnContext,
     };
     pub use async_trait::async_trait;
 }

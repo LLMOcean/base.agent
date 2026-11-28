@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+pub use agent_context::ContextConfig;
 use agent_core::AgentIdentity;
 use figment::Figment;
 use figment::providers::{Env, Format, Yaml};
@@ -22,7 +23,58 @@ pub struct Config<A> {
     #[serde(default)]
     pub runtime: RuntimeConfig,
     #[serde(default)]
+    pub pipeline: PipelineConfig,
+    #[serde(default)]
+    pub context: ContextConfig,
+    #[serde(default)]
     pub agent: A,
+}
+
+impl<A> Config<A> {
+    /// The runtime-facing parts of the config.
+    pub fn settings(&self) -> Settings {
+        Settings {
+            runtime: self.runtime.clone(),
+            pipeline: self.pipeline.clone(),
+            context: self.context.clone(),
+        }
+    }
+}
+
+/// Everything [`run_with`](crate::run_with) needs besides identity, agent config and channels.
+#[derive(Debug, Clone, Default)]
+pub struct Settings {
+    pub runtime: RuntimeConfig,
+    pub pipeline: PipelineConfig,
+    pub context: ContextConfig,
+}
+
+/// `pipeline:` section: built-in inbound filters.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct PipelineConfig {
+    /// Ignore messages from senders the platform marks as bots.
+    pub ignore_bots: bool,
+    /// Bot user IDs that are accepted even when `ignore_bots` is on (e.g. peer agents).
+    pub bot_allowlist: Vec<String>,
+    /// Ignore message edits.
+    pub ignore_edits: bool,
+    /// How long a message ID is remembered for duplicate detection.
+    pub dedupe_ttl_secs: u64,
+    /// Maximum message IDs remembered for duplicate detection.
+    pub dedupe_capacity: u64,
+}
+
+impl Default for PipelineConfig {
+    fn default() -> Self {
+        Self {
+            ignore_bots: true,
+            bot_allowlist: Vec::new(),
+            ignore_edits: true,
+            dedupe_ttl_secs: 600,
+            dedupe_capacity: 100_000,
+        }
+    }
 }
 
 /// `identity:` section.
@@ -69,32 +121,34 @@ impl Default for CliConfig {
 
 /// `runtime:` section.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
 pub struct RuntimeConfig {
-    /// Capacity of the inbound message queue (backpressure on channels when full).
-    #[serde(default = "default_queue_size")]
+    /// Capacity of the inbound queue shared by all channels (backpressure when full).
     pub queue_size: usize,
-    /// Seconds to wait for channels to stop on shutdown.
-    #[serde(default = "default_shutdown_timeout")]
+    /// Capacity of each conversation's queue.
+    pub conversation_queue_size: usize,
+    /// Maximum messages handled concurrently across all conversations.
+    pub max_concurrency: usize,
+    /// A conversation's worker stops after this many idle seconds (restarted on demand).
+    pub worker_idle_secs: u64,
+    /// Seconds to wait for in-flight work and channels to finish on shutdown.
     pub shutdown_timeout_secs: u64,
 }
 
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
-            queue_size: default_queue_size(),
-            shutdown_timeout_secs: default_shutdown_timeout(),
+            queue_size: 256,
+            conversation_queue_size: 32,
+            max_concurrency: 32,
+            worker_idle_secs: 60,
+            shutdown_timeout_secs: 10,
         }
     }
 }
 
 fn default_true() -> bool {
     true
-}
-fn default_queue_size() -> usize {
-    256
-}
-fn default_shutdown_timeout() -> u64 {
-    10
 }
 
 /// Load config from `path` (must exist) plus environment overrides.
@@ -118,4 +172,39 @@ where
     A: for<'de> Deserialize<'de> + Default,
 {
     Ok(Figment::new().merge(Yaml::string(yaml)).extract()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Default, Deserialize)]
+    struct EchoLike {
+        prefix: String,
+    }
+
+    #[test]
+    fn example_config_parses_with_documented_values() {
+        let yaml = include_str!("../../../config/agent.example.yaml");
+        let cfg: Config<EchoLike> = from_yaml(yaml).unwrap();
+        assert_eq!(cfg.identity.id, "echo-agent");
+        assert_eq!(cfg.agent.prefix, "");
+        assert_eq!(
+            cfg.context.max_messages,
+            ContextConfig::default().max_messages
+        );
+        assert_eq!(
+            cfg.runtime.max_concurrency,
+            RuntimeConfig::default().max_concurrency
+        );
+        assert!(cfg.pipeline.ignore_bots);
+    }
+
+    #[test]
+    fn minimal_config_uses_defaults() {
+        let cfg: Config<EchoLike> = from_yaml("identity: {id: a, name: A}").unwrap();
+        assert!(cfg.channels.cli.enabled);
+        assert_eq!(cfg.pipeline.dedupe_ttl_secs, 600);
+        assert_eq!(cfg.context.max_age_secs, 1800);
+    }
 }

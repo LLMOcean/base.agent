@@ -20,7 +20,7 @@ use clap::Parser;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-pub use config::Config;
+pub use config::{Config, Settings};
 pub use runtime::run_with;
 
 /// Command-line arguments shared by every agent binary.
@@ -48,6 +48,7 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
     init_tracing();
 
     let cfg: Config<A::Config> = config::load(&args.config)?;
+    let settings = cfg.settings();
     let identity: AgentIdentity = cfg.identity.into();
     let channels = build_channels(&cfg.channels, &args.channel, &identity)?;
     if channels.is_empty() {
@@ -57,7 +58,7 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
     let shutdown = CancellationToken::new();
     tokio::spawn(shutdown_on_signal(shutdown.clone()));
 
-    run_with::<A>(identity, cfg.agent, channels, cfg.runtime, shutdown).await
+    run_with::<A>(identity, cfg.agent, channels, settings, shutdown).await
 }
 
 /// Logs go to stderr so stdout stays clean for the CLI channel. Filter with `RUST_LOG`.

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use agent::{EchoAgent, EchoConfig};
 use agent_core::{AgentIdentity, ChannelAdapter, Content, Envelope, Sender};
-use agent_runtime::config::RuntimeConfig;
+use agent_runtime::Settings;
 use channel_cli::{MemoryChannel, MemoryHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -44,7 +44,7 @@ async fn start(prefix: &str) -> (MemoryHandle, CancellationToken, tokio::task::J
             identity(),
             config,
             channels,
-            RuntimeConfig::default(),
+            Settings::default(),
             token,
         )
         .await

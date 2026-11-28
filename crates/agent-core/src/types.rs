@@ -103,6 +103,18 @@ impl Content {
     }
 }
 
+/// What kind of event an inbound message is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum MessageKind {
+    /// A new message.
+    #[default]
+    Message,
+    /// An edit of an earlier message (ignored by default).
+    Edit,
+}
+
 /// A normalized inbound message. Channel adapters convert platform messages into this.
 ///
 /// Envelopes are never persisted (see AGENTS.md, "No message persistence").
@@ -110,6 +122,7 @@ impl Content {
 #[non_exhaustive]
 pub struct Envelope {
     pub id: MessageId,
+    pub kind: MessageKind,
     pub channel: ChannelId,
     pub conversation: ConversationId,
     pub thread: Option<ThreadId>,
@@ -134,6 +147,7 @@ impl Envelope {
     ) -> Self {
         Self {
             id: id.into(),
+            kind: MessageKind::Message,
             channel: channel.into(),
             conversation: conversation.into(),
             thread: None,
@@ -150,6 +164,13 @@ impl Envelope {
     #[must_use]
     pub fn direct(mut self, direct: bool) -> Self {
         self.direct = direct;
+        self
+    }
+
+    /// Set the message kind.
+    #[must_use]
+    pub fn with_kind(mut self, kind: MessageKind) -> Self {
+        self.kind = kind;
         self
     }
 
@@ -226,4 +247,65 @@ pub struct AgentIdentity {
     /// The agent's user IDs per channel (e.g. its Matrix user ID). Messages from these are
     /// the agent's own and are ignored; mentions of them address the agent.
     pub user_ids: Vec<String>,
+}
+
+/// One message in a conversation's ephemeral history (in memory only, never persisted).
+#[derive(Clone, PartialEq)]
+pub struct HistoryEntry {
+    pub id: MessageId,
+    pub thread: Option<ThreadId>,
+    pub sender: Sender,
+    pub text: String,
+    /// True for messages the agent sent.
+    pub from_agent: bool,
+    pub timestamp: DateTime<Utc>,
+}
+
+impl HistoryEntry {
+    /// Entry for an inbound message.
+    pub fn inbound(msg: &Envelope) -> Self {
+        Self {
+            id: msg.id.clone(),
+            thread: msg.thread.clone(),
+            sender: msg.sender.clone(),
+            text: msg.content.text.clone(),
+            from_agent: false,
+            timestamp: msg.timestamp,
+        }
+    }
+
+    /// Entry for a message the agent sent.
+    pub fn outbound(agent: &AgentIdentity, id: MessageId, out: &Outgoing) -> Self {
+        Self {
+            id,
+            thread: out.thread.clone(),
+            sender: Sender {
+                id: agent
+                    .user_ids
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| agent.id.clone()),
+                display_name: Some(agent.name.clone()),
+                is_bot: true,
+            },
+            text: out.content.text.clone(),
+            from_agent: true,
+            timestamp: Utc::now(),
+        }
+    }
+}
+
+/// Redacts message text so history can't leak into logs by accident.
+impl fmt::Debug for HistoryEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HistoryEntry")
+            .field("id", &self.id)
+            .field("sender", &self.sender.id)
+            .field("from_agent", &self.from_agent)
+            .field(
+                "text",
+                &format_args!("<{} chars>", self.text.chars().count()),
+            )
+            .finish_non_exhaustive()
+    }
 }

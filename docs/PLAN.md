@@ -228,8 +228,8 @@ pub trait Middleware: Send + Sync {
 
 | # | Milestone | Done when |
 |---|---|---|
-| M0 | Workspace skeleton, core types/traits, `Agent` trait, runtime, CLI adapter, echo agent in `agent/` | `cargo run -p agent` echoes in terminal |
-| M1 | Pipeline: dedupe, filters, router, command handler, ephemeral context | Unit tests: duplicates dropped, context expires |
+| M0 ✅ | Workspace skeleton, core types/traits, `Agent` trait, runtime, CLI adapter, echo agent in `agent/` | `cargo run -p agent` echoes in terminal |
+| M1 ✅ | Pipeline: dedupe, filters, router, command handler, ephemeral context | Unit tests: duplicates dropped, context expires |
 | M2 | Matrix adapter with E2EE, crypto-only store, auto-join, threads | Echo works in an **encrypted** Element room, survives restart, store has no plaintext |
 | M3 | Telemetry, health + agent-card HTTP, graceful shutdown, Dockerfile + compose dev stack | Traces in Jaeger; `docker compose up` gives a working stack |
 | M4 | Fork tooling: `new-agent.sh`, CI workflow, fork docs, verified upstream merge | A test fork is created, renamed, runs, and merges upstream cleanly |

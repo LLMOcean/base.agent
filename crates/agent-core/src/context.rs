@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use crate::{
-    AgentIdentity, Capabilities, ChannelAdapter, Content, Envelope, MessageId, Outgoing, Result,
+    AgentIdentity, Capabilities, ChannelAdapter, Content, Envelope, HistoryEntry, MessageId,
+    Outgoing, Result,
 };
 
 /// A parsed command, set by the [`Router`](crate::Router) when a command route matches.
@@ -17,6 +18,7 @@ pub struct Command {
 pub struct TurnContext {
     agent: Arc<AgentIdentity>,
     channel: Arc<dyn ChannelAdapter>,
+    history: Vec<HistoryEntry>,
     /// Command parsed by the router, if a command route matched.
     pub command: Option<Command>,
 }
@@ -27,8 +29,22 @@ impl TurnContext {
         Self {
             agent,
             channel,
+            history: Vec::new(),
             command: None,
         }
+    }
+
+    /// Attach the conversation's recent history (set by the runtime).
+    #[must_use]
+    pub fn with_history(mut self, history: Vec<HistoryEntry>) -> Self {
+        self.history = history;
+        self
+    }
+
+    /// Recent messages in this conversation, oldest first, excluding the current message.
+    /// Ephemeral: bounded by the `context:` config and lost on restart.
+    pub fn history(&self) -> &[HistoryEntry] {
+        &self.history
     }
 
     /// The agent's identity.

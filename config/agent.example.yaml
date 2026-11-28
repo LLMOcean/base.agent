@@ -13,8 +13,26 @@ channels:
     enabled: true          # chat with the agent on stdin/stdout
 
 runtime:
-  queue_size: 256          # inbound queue capacity (backpressure when full)
-  shutdown_timeout_secs: 10
+  queue_size: 256              # inbound queue shared by all channels (backpressure when full)
+  conversation_queue_size: 32  # per-conversation queue
+  max_concurrency: 32          # messages handled at once across all conversations
+  worker_idle_secs: 60         # idle conversation workers stop (restart on demand)
+  shutdown_timeout_secs: 10    # time allowed to finish in-flight work on shutdown
+
+# Built-in inbound filters (run before any handler). Own messages are always ignored.
+pipeline:
+  ignore_bots: true            # drop messages from senders marked as bots...
+  bot_allowlist: []            # ...except these user ids (e.g. peer agents)
+  ignore_edits: true
+  dedupe_ttl_secs: 600         # remember message ids this long to drop redeliveries
+  dedupe_capacity: 100000
+
+# Ephemeral conversation context: IN MEMORY ONLY, lost on restart, never persisted.
+# Handlers read it via `ctx.history()`.
+context:
+  max_messages: 20             # per conversation; 0 disables context
+  max_age_secs: 1800           # older messages dropped, idle conversations evicted
+  max_conversations: 10000
 
 # Agent-specific settings, deserialized into the agent's `Config` type.
 agent:

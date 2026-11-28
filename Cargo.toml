@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 # Framework crates
+agent-context = { path = "crates/agent-context" }
 agent-core = { path = "crates/agent-core" }
 agent-runtime = { path = "crates/agent-runtime" }
 channel-cli = { path = "crates/channel-cli" }
@@ -22,6 +23,7 @@ async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive", "env"] }
 figment = { version = "0.10", features = ["yaml", "env"] }
+moka = { version = "0.12", features = ["sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
