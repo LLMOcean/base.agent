@@ -12,12 +12,19 @@ set -euo pipefail
 cd "$(dirname "$0")"
 COMPOSE=(docker compose -f docker-compose.yml)
 
-# Dev users: name:password:admin. The agent user matches config/agent.yaml.
+# The agent's Matrix localpart, from config/agent.yaml (channels.matrix.user).
+AGENT=$(sed -n 's/^ *user: *"\{0,1\}@\([^:"]*\):.*/\1/p' ../config/agent.yaml | head -1)
+AGENT=${AGENT:-echo-agent}
+AGENT_DEV_PASSWORD="$AGENT-dev-password"
+export AGENT_DEV_PASSWORD
+
+# Dev users: name:password:admin. echo-agent is used by the framework's own e2e tests.
 USERS=(
   "admin:admin-dev-password:yes"
   "alice:alice-dev-password:no"
   "echo-agent:echo-agent-dev-password:no"
 )
+[[ $AGENT == echo-agent ]] || USERS+=("$AGENT:$AGENT_DEV_PASSWORD:no")
 
 wait_healthy() {
   printf 'waiting for synapse'
@@ -58,7 +65,7 @@ case "${1:-}" in
     cat <<EOF
 
 Synapse: http://localhost:8018   Element: http://localhost:8088
-Log in to Element as alice / alice-dev-password and invite @echo-agent:localhost.
+Log in to Element as alice / alice-dev-password and invite @$AGENT:localhost.
 Run the agent with:  ./deploy/dev.sh agent
 EOF
     ;;
@@ -79,8 +86,9 @@ EOF
     # Run the agent against the dev stack with dev secrets.
     cd ..
     export BASE_AGENT__CHANNELS__MATRIX__ENABLED=true
-    export BASE_AGENT__CHANNELS__MATRIX__PASSWORD=echo-agent-dev-password
+    export BASE_AGENT__CHANNELS__MATRIX__PASSWORD="$AGENT_DEV_PASSWORD"
     export BASE_AGENT__CHANNELS__MATRIX__STORE_PASSPHRASE=dev-store-passphrase
+    # shellcheck source=/dev/null
     command -v cargo >/dev/null || source "$HOME/.cargo/env"
     exec cargo run -p agent -- "${@:2}"
     ;;

@@ -82,10 +82,10 @@ services:
       BASE_AGENT__CHANNELS__MATRIX__HOMESERVER: http://synapse:8008
       BASE_AGENT__CHANNELS__MATRIX__STORE_PATH: /app/data/matrix
       # Own device name: device cleanup never touches a locally run dev agent's device.
-      # Don't run both at once though — they share @echo-agent and would both reply.
+      # Don't run both at once though — they share the agent's account and would both reply.
       BASE_AGENT__CHANNELS__MATRIX__DEVICE_NAME: base-agent-docker
-      # DEV ONLY secrets, matching dev.sh users.
-      BASE_AGENT__CHANNELS__MATRIX__PASSWORD: echo-agent-dev-password
+      # DEV ONLY secrets, matching dev.sh users (dev.sh exports AGENT_DEV_PASSWORD).
+      BASE_AGENT__CHANNELS__MATRIX__PASSWORD: ${AGENT_DEV_PASSWORD:-echo-agent-dev-password}
       BASE_AGENT__CHANNELS__MATRIX__STORE_PASSPHRASE: dev-store-passphrase
       BASE_AGENT__TELEMETRY__OTLP_ENDPOINT: http://jaeger:4318
       BASE_AGENT__TELEMETRY__LOG_FORMAT: json

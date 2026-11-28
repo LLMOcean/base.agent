@@ -24,8 +24,16 @@ If this repo is a fork, also read [`agent/README.md`](agent/README.md) for agent
 | `config/agent.yaml`, `agent/README.md` | Fork | Agent config and description. |
 | `config/agent.example.yaml` | Upstream | Reference config; keep in sync with config structs. |
 
-To tell whether you are in the base repo or a fork: check `git remote -v` for an `upstream`
-remote, or whether `agent/Cargo.toml` still has the package name `agent`. If unsure, ask.
+To tell whether you are in the base repo or a fork: a fork has an `upstream` remote
+(`git remote -v`) and a renamed `identity.id` in `config/agent.yaml` (the base repo's is
+`echo-agent`). If unsure, ask. Fork workflow: [`docs/FORKING.md`](docs/FORKING.md).
+
+In a fork:
+- The crate stays named `agent` (upstream tooling builds `-p agent`); identity lives in
+  `config/agent.yaml`. Rename with `scripts/new-agent.sh`, not by hand.
+- Add dependencies to `agent/Cargo.toml` with versions, never to the workspace `Cargo.toml`.
+- If a task needs a framework change, say so and suggest an upstream PR instead of editing
+  `crates/`.
 
 When working in the base repo, keep framework changes backward compatible where possible. Any
 breaking change to the public API (`agent_core::prelude`, the `Agent`/`Handler`/`ChannelAdapter`/

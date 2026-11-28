@@ -6,6 +6,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 ## [Unreleased]
 
 ### Added
+- M4 fork tooling: `scripts/new-agent.sh` (renames identity, Matrix user, device name, card and
+  README in fork-owned files only; the crate stays `agent`), `docs/FORKING.md`, GitHub Actions
+  CI (fmt, clippy with/without features, tests, shellcheck, rename-script check, MSRV 1.96,
+  Matrix E2EE end-to-end test against the compose Synapse, Docker build).
+- `dev.sh` and the compose `agent` service take the agent's Matrix user from
+  `config/agent.yaml` (dev password `<localpart>-dev-password`); `echo-agent` is always created
+  for the framework's e2e tests.
 - M3 operations: `agent-telemetry` crate (text/JSON logs, OTLP/HTTP trace export via
   `telemetry.otlp_endpoint` or `OTEL_EXPORTER_OTLP_ENDPOINT`, Prometheus metrics: received,
   dropped by reason, handled by outcome, handling latency, in-flight, active conversations);
