@@ -1,0 +1,98 @@
+# AGENTS.md
+
+Instructions for AI coding assistants (Claude Code, OpenAI Codex, OpenCode, Cursor, Gemini CLI,
+GitHub Copilot, and others) working in this repository. This file is the **single source of
+truth**; tool-specific files (`CLAUDE.md`, `GEMINI.md`, `.cursor/rules/`, `.github/copilot-instructions.md`)
+only point here.
+
+## Project
+
+`base-agent` is a Rust **template repository** for messaging agents. Each agent runs as its own
+process, connects to messaging channels (Matrix/Element as the backbone, plus Mattermost and NATS),
+reads messages and responds — with or without an LLM. New agents are created by **forking** this repo.
+
+Full design and milestones: [`docs/PLAN.md`](docs/PLAN.md). Read it before making structural changes.
+If this repo is a fork, also read [`agent/README.md`](agent/README.md) for agent-specific context.
+
+## Repository zones (critical)
+
+| Path | Owner | Rule |
+|---|---|---|
+| `crates/**` | Upstream framework | In a **fork**, do not edit. Framework changes go upstream. |
+| `examples/**`, `deploy/**`, `scripts/**`, `.github/**`, `docs/**` | Upstream | Same as above. |
+| `agent/**` | Fork | The agent itself. Agent-specific code goes here only. |
+| `config/agent.yaml`, `agent/README.md` | Fork | Agent config and description. |
+| `config/agent.example.yaml` | Upstream | Reference config; keep in sync with config structs. |
+
+To tell whether you are in the base repo or a fork: check `git remote -v` for an `upstream`
+remote, or whether `agent/Cargo.toml` still has the package name `agent`. If unsure, ask.
+
+When working in the base repo, keep framework changes backward compatible where possible. Any
+breaking change to the public API (`agent_core::prelude`, the `Agent`/`Handler`/`ChannelAdapter`/
+`Middleware` traits, config keys) requires a `CHANGELOG.md` entry with migration notes.
+
+## Hard rules
+
+1. **No message persistence.** Never write message content (text, attachments, payloads) to disk,
+   a database, or any external store. Conversation context is in-memory only, bounded by TTL and size.
+2. **Matrix store is crypto-only.** The SQLite store holds encryption keys and device identity only.
+   Room state stays in memory; the persistent event cache stays disabled. Do not change this.
+3. **Never log message content.** Logs, traces, metrics and audit records carry metadata only
+   (IDs, sender ID, channel, handler, outcome, latency). No message bodies, no LLM prompts or
+   completions, unless behind an explicit debug flag that is off by default and documented.
+4. **No secrets in the repo.** Tokens, passwords and keys come from environment variables or a
+   secret manager. Never commit `.env`, crypto stores, or real `config/agent.yaml` secrets.
+5. **LLM is optional.** LLM and MCP code lives in feature-gated crates (`llm`, `mcp`). Core crates
+   must compile and work with no LLM features enabled.
+6. **One process = one agent = one Matrix identity.** Do not add multi-agent hosting in one process.
+7. **Channel independence.** `agent-core` must not depend on any channel crate. Handlers see only
+   `Envelope`/`TurnContext`, never platform-specific types.
+
+## Rust conventions
+
+- Edition 2024, stable toolchain. Async runtime: `tokio`.
+- Libraries use `thiserror` for errors; binaries/`agent-runtime` may use `anyhow`.
+- No `unwrap()`/`expect()` outside tests and provably-infallible cases (comment why).
+- Logging via `tracing` only — no `println!`/`eprintln!` outside the CLI adapter.
+- Public items in framework crates get doc comments. Keep the public API small; re-export through
+  `agent_core::prelude`.
+- Prefer bounded channels (`tokio::sync::mpsc::channel(n)`) over unbounded ones.
+- New dependencies: prefer well-maintained crates already in the plan (see `docs/PLAN.md` §7);
+  add them to `[workspace.dependencies]` and reference with `workspace = true`.
+
+## Commands
+
+```bash
+cargo fmt --all
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+cargo test --workspace --no-default-features   # core must work without optional features
+cargo run -p agent -- --channel cli            # chat with the agent locally
+docker compose -f deploy/docker-compose.yml up # local Matrix + Element + NATS + Mattermost + Jaeger
+```
+
+All of fmt, clippy and tests must pass before a change is considered done.
+
+## Testing
+
+- Unit-test pipeline pieces (dedupe, filters, router, context TTL) in their crates.
+- Use the CLI/mock adapter for handler and end-to-end tests; never require a live server in
+  `cargo test`. Integration tests against the docker-compose stack go behind `#[ignore]` or a
+  feature flag.
+- Keep the "no plaintext in the Matrix store" test passing.
+
+## Common tasks
+
+- **Add a handler (fork):** implement `Handler` in `agent/src/handlers/`, register it in
+  `Agent::routes`.
+- **Add a channel adapter (upstream):** new crate `crates/channel-<name>`, implement
+  `ChannelAdapter`, declare honest `Capabilities`, map to/from `Envelope`, add a feature flag in
+  `agent-runtime`, document config keys in `config/agent.example.yaml`.
+- **Add agent config (fork):** extend the fork's `Agent::Config` struct; values live under the
+  `agent:` section of `config/agent.yaml`.
+
+## Git
+
+- Small, focused commits; Conventional Commit prefixes (`feat:`, `fix:`, `docs:`, `refactor:`,
+  `test:`, `chore:`), with scope when useful (`feat(matrix): ...`).
+- In a fork, keep framework updates as merges from `upstream/main`; don't rewrite upstream history.
