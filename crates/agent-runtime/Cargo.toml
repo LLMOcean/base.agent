@@ -15,21 +15,24 @@ matrix = ["dep:channel-matrix"]
 [dependencies]
 agent-context.workspace = true
 agent-core.workspace = true
+agent-telemetry.workspace = true
 anyhow.workspace = true
+axum.workspace = true
 channel-cli = { workspace = true, optional = true }
 channel-matrix = { workspace = true, optional = true }
 clap.workspace = true
 figment.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
-tracing-subscriber.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
 channel-cli.workspace = true
 matrix-sdk = { workspace = true }
+tracing-subscriber.workspace = true
 
 [[test]]
 name = "matrix_e2e"

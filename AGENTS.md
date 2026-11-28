@@ -39,7 +39,7 @@ breaking change to the public API (`agent_core::prelude`, the `Agent`/`Handler`/
    (plus a `device_id` file). Room state, event cache and media stay in memory: never enable
    matrix-sdk's `sqlite` feature or `sqlite_store()`. Never reuse a device ID with a new store
    (device keys can't change); a new store gets a new device. Do not change this.
-3. **Never log message content.** Logs, traces, metrics and audit records carry metadata only
+3. **Never log message content.** Logs, traces, metrics (incl. label values) and audit records carry metadata only
    (IDs, sender ID, channel, handler, outcome, latency). No message bodies, no LLM prompts or
    completions, unless behind an explicit debug flag that is off by default and documented.
 4. **No secrets in the repo.** Tokens, passwords and keys come from environment variables or a
@@ -72,6 +72,8 @@ cargo test --workspace --no-default-features   # core must work without optional
 cargo run -p agent -- --channel cli            # chat with the agent locally
 ./deploy/dev.sh up                             # local Synapse (:8018) + Element (:8088), dev users
 ./deploy/dev.sh agent                          # run the agent on Matrix with dev secrets
+./deploy/dev.sh up-all                         # + Jaeger (:16686) and the agent container (:8090)
+docker build -f deploy/Dockerfile -t my-agent .  # agent image
 cargo test -p agent-runtime --test matrix_e2e -- --ignored   # E2EE test against the dev stack
 ```
 

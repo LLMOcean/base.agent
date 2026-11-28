@@ -2,6 +2,7 @@
 # Manage the local dev stack (Synapse + Element). DEV ONLY.
 #
 #   ./deploy/dev.sh up      start the stack and create dev users
+#   ./deploy/dev.sh up-all  also start Jaeger and the agent container (builds the image)
 #   ./deploy/dev.sh users   (re)create dev users
 #   ./deploy/dev.sh down    stop the stack, keep data
 #   ./deploy/dev.sh reset   stop the stack and delete all Synapse data
@@ -61,10 +62,19 @@ Log in to Element as alice / alice-dev-password and invite @echo-agent:localhost
 Run the agent with:  ./deploy/dev.sh agent
 EOF
     ;;
+  up-all)
+    "${COMPOSE[@]}" up -d synapse element
+    wait_healthy
+    create_users
+    "${COMPOSE[@]}" --profile agent up -d --build
+    echo
+    echo "Synapse: http://localhost:8018   Element: http://localhost:8088   Jaeger: http://localhost:16686"
+    echo "Agent:   http://localhost:8090/readyz   (logs: ./deploy/dev.sh logs agent)"
+    ;;
   users) create_users ;;
-  down) "${COMPOSE[@]}" down ;;
-  reset) "${COMPOSE[@]}" down -v ;;
-  logs) "${COMPOSE[@]}" logs -f ;;
+  down) "${COMPOSE[@]}" --profile agent down ;;
+  reset) "${COMPOSE[@]}" --profile agent down -v ;;
+  logs) "${COMPOSE[@]}" --profile agent logs -f "${@:2}" ;;
   agent)
     # Run the agent against the dev stack with dev secrets.
     cd ..
@@ -75,7 +85,7 @@ EOF
     exec cargo run -p agent -- "${@:2}"
     ;;
   *)
-    sed -n '2,9p' "$0"
+    sed -n '2,10p' "$0"
     exit 1
     ;;
 esac

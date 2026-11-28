@@ -10,6 +10,7 @@
 //! ```
 
 pub mod config;
+mod http;
 mod runtime;
 
 use std::path::PathBuf;
@@ -18,7 +19,6 @@ use std::sync::Arc;
 use agent_core::{Agent, AgentIdentity, ChannelAdapter};
 use clap::Parser;
 use tokio_util::sync::CancellationToken;
-use tracing_subscriber::EnvFilter;
 
 pub use config::{Config, Settings};
 pub use runtime::run_with;
@@ -45,9 +45,9 @@ pub struct Args {
 /// or every channel finishing).
 pub async fn run<A: Agent>() -> anyhow::Result<()> {
     let args = Args::parse();
-    init_tracing();
-
     let cfg: Config<A::Config> = config::load(&args.config)?;
+    // Flushes pending trace spans when dropped at the end of `run`.
+    let _telemetry = agent_telemetry::init(&cfg.telemetry, DEFAULT_LOG_FILTER, &cfg.identity.id)?;
     let settings = cfg.settings();
     let identity: AgentIdentity = cfg.identity.into();
     let channels = build_channels(&cfg.channels, &args.channel, &identity)?;
@@ -63,19 +63,11 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
 
 /// Default log filter when `RUST_LOG` is unset. matrix-sdk logs routine 404s (e.g. missing
 /// account data) at ERROR in its HTTP client; our adapter reports real failures itself.
+/// Undecryptable *history* (normal for a new device) is logged per event by matrix-sdk-crypto
+/// and the event cache; the Matrix adapter itself warns about undecryptable *live* messages.
 const DEFAULT_LOG_FILTER: &str = "info,matrix_sdk=warn,matrix_sdk_base=warn,\
-    matrix_sdk_crypto=warn,matrix_sdk_common=warn,matrix_sdk::http_client=off,\
-    matrix_sdk::latest_events=off";
-
-/// Logs go to stderr so stdout stays clean for the CLI channel. Filter with `RUST_LOG`.
-fn init_tracing() {
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .try_init();
-}
+    matrix_sdk_crypto=error,matrix_sdk_common=warn,matrix_sdk::http_client=off,\
+    matrix_sdk::latest_events=off,matrix_sdk::event_cache=error";
 
 fn build_channels(
     cfg: &config::ChannelsConfig,

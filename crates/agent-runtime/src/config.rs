@@ -5,8 +5,10 @@
 
 use std::path::Path;
 
+pub use crate::http::HttpConfig;
 pub use agent_context::ContextConfig;
 use agent_core::AgentIdentity;
+pub use agent_telemetry::TelemetryConfig;
 use figment::Figment;
 use figment::providers::{Env, Format, Yaml};
 use serde::Deserialize;
@@ -27,6 +29,10 @@ pub struct Config<A> {
     #[serde(default)]
     pub context: ContextConfig,
     #[serde(default)]
+    pub http: HttpConfig,
+    #[serde(default)]
+    pub telemetry: TelemetryConfig,
+    #[serde(default)]
     pub agent: A,
 }
 
@@ -37,6 +43,7 @@ impl<A> Config<A> {
             runtime: self.runtime.clone(),
             pipeline: self.pipeline.clone(),
             context: self.context.clone(),
+            http: self.http.clone(),
         }
     }
 }
@@ -47,6 +54,7 @@ pub struct Settings {
     pub runtime: RuntimeConfig,
     pub pipeline: PipelineConfig,
     pub context: ContextConfig,
+    pub http: HttpConfig,
 }
 
 /// `pipeline:` section: built-in inbound filters.

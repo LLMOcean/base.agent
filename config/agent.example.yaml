@@ -48,6 +48,18 @@ context:
   max_age_secs: 1800           # older messages dropped, idle conversations evicted
   max_conversations: 10000
 
+# Operational HTTP endpoints: /healthz, /readyz, /metrics, /.well-known/agent-card.json
+http:
+  enabled: true
+  bind: 127.0.0.1:8090         # 0.0.0.0:8090 in containers (set by the Docker image)
+
+telemetry:
+  log_format: text             # text | json
+  # log_filter: info,channel_matrix=debug   # RUST_LOG takes precedence
+  # otlp_endpoint: http://localhost:4318    # OTLP/HTTP traces; or OTEL_EXPORTER_OTLP_ENDPOINT
+  # service_name: echo-agent                # defaults to identity.id
+  # trace_filter: info,my_crate=debug       # exported spans; default drops matrix-sdk/ruma internals
+
 # Agent-specific settings, deserialized into the agent's `Config` type.
 agent:
   prefix: ""

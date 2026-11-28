@@ -41,9 +41,32 @@ cargo test -p agent-runtime --test matrix_e2e -- --ignored --nocapture
 
 `./deploy/dev.sh down` stops the stack, `./deploy/dev.sh reset` deletes its data.
 
+### Agent in a container, with tracing
+
+```bash
+./deploy/dev.sh up-all    # + Jaeger and the agent container (built from deploy/Dockerfile)
+./deploy/dev.sh logs agent
+```
+
+| URL | What |
+|---|---|
+| http://localhost:8090/healthz | liveness |
+| http://localhost:8090/readyz | readiness (agent started, every channel connected) |
+| http://localhost:8090/.well-known/agent-card.json | agent card |
+| http://localhost:8090/metrics | Prometheus / OpenMetrics |
+| http://localhost:16686 | Jaeger: one trace per handled message (`handle`, `send` spans) |
+
+Run either the container or `./deploy/dev.sh agent`, not both: they share `@echo-agent` (both
+would reply) and port 8090. The first image build is slow (release build of matrix-sdk);
+rebuilds reuse a cache.
+
+Build an image of your agent: `docker build -f deploy/Dockerfile -t my-agent .`
+
 **What the agent stores:** only `data/matrix/` — the encrypted crypto store (keys, device
 identity) and the device ID. No messages, no room state, no access token. If you delete it, the
-agent starts over with a new device on next start and removes its old devices.
+agent starts over with a new device on next start and removes its old devices. If the device
+was deleted on the server, the agent notices, moves the store to `data/matrix.stale-<time>` and
+starts over the same way.
 
 ## Layout
 
@@ -53,7 +76,8 @@ agent starts over with a new device on next start and removes its old devices.
 | `crates/agent-runtime` | upstream | Config, message loop, shutdown |
 | `crates/agent-context` | upstream | Ephemeral in-memory history, dedupe |
 | `crates/channel-cli` | upstream | Terminal + in-memory test channels |
+| `crates/agent-telemetry` | upstream | Logs (text/JSON), OTLP traces, Prometheus metrics |
 | `crates/channel-matrix` | upstream | Matrix adapter (E2EE, crypto-only store) |
-| `deploy/` | upstream | Dev stack: docker-compose, Synapse, Element, `dev.sh` |
+| `deploy/` | upstream | Dockerfile; dev stack: Synapse, Element, Jaeger, `dev.sh` |
 | `agent/` | **fork** | Your agent |
 | `config/agent.yaml` | **fork** | Your agent's config |

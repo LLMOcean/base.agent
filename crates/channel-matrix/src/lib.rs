@@ -16,6 +16,7 @@ mod convert;
 
 pub use config::{MatrixConfig, MsgType};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -27,6 +28,7 @@ use async_trait::async_trait;
 use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::config::{StoreConfig, SyncSettings};
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
+use matrix_sdk::ruma::api::client::keys::get_keys;
 use matrix_sdk::ruma::api::client::uiaa;
 use matrix_sdk::ruma::events::room::encrypted::OriginalSyncRoomEncryptedEvent;
 use matrix_sdk::ruma::events::room::member::{MembershipState, StrippedRoomMemberEvent};
@@ -54,6 +56,8 @@ fn err(e: impl std::fmt::Display) -> Error {
 pub struct MatrixChannel {
     config: Arc<MatrixConfig>,
     client: OnceLock<Client>,
+    /// True while syncing works (after the initial sync, until a sync fails).
+    synced: AtomicBool,
 }
 
 impl MatrixChannel {
@@ -80,6 +84,7 @@ impl MatrixChannel {
         Ok(Self {
             config: Arc::new(config),
             client: OnceLock::new(),
+            synced: AtomicBool::new(false),
         })
     }
 
@@ -156,6 +161,83 @@ impl MatrixChannel {
             tracing::info!(device = %response.device_id, "created new matrix device");
         }
         Ok(saved_device.is_none())
+    }
+
+    /// Open the store, log in and set up encryption. `None` means the store is stale: its
+    /// device's keys are gone from the server (device deleted), so it can never decrypt again.
+    async fn try_connect(&self, user: &UserId) -> Result<Option<Client>> {
+        let cfg = &self.config;
+        // The device belongs to the crypto store: reuse it, or start a new one with a new store.
+        let saved_device = if store_is_new(&cfg.store_path) {
+            None
+        } else {
+            match std::fs::read_to_string(cfg.store_path.join(DEVICE_FILE)) {
+                Ok(id) => Some(id.trim().to_owned()),
+                Err(_) if cfg.access_token.is_some() => None,
+                Err(e) => {
+                    return Err(err(format!(
+                        "crypto store {} has no {DEVICE_FILE} file ({e}); \
+                         delete the directory to start with a new device",
+                        cfg.store_path.display()
+                    )));
+                }
+            }
+        };
+
+        // Crypto-only persistence: everything else uses the in-memory defaults.
+        let crypto_store =
+            SqliteCryptoStore::open(&cfg.store_path, cfg.store_passphrase.as_deref())
+                .await
+                .map_err(err)?;
+        restrict_permissions(&cfg.store_path);
+        let stores =
+            StoreConfig::new(CrossProcessLockConfig::SingleProcess).crypto_store(crypto_store);
+
+        let client = Client::builder()
+            .homeserver_url(&cfg.homeserver)
+            // The configured URL wins: a login response's well-known hint may point at a public
+            // URL the agent can't reach (e.g. inside a container network).
+            .respect_login_well_known(false)
+            .store_config(stores)
+            .build()
+            .await
+            .map_err(err)?;
+
+        let new_device = self.login(&client, user, saved_device.as_deref()).await?;
+        if let Some(device) = &saved_device
+            && !device_keys_on_server(&client, user, device).await?
+        {
+            tracing::warn!(
+                device,
+                "the server has no keys for this agent's device (was it deleted?); \
+                 the crypto store is stale and will be replaced"
+            );
+            return Ok(None);
+        }
+        if new_device {
+            self.remove_old_devices(&client, user).await;
+        }
+        if cfg.cross_signing {
+            self.setup_cross_signing(&client, user).await;
+        }
+        tracing::info!(
+            user = %user,
+            device = ?client.device_id(),
+            homeserver = %cfg.homeserver,
+            "matrix connected"
+        );
+        Ok(Some(client))
+    }
+
+    /// Keep a stale store for inspection instead of deleting key material.
+    fn move_stale_store(&self) -> Result<()> {
+        let path = &self.config.store_path;
+        let stamp = MilliSecondsSinceUnixEpoch::now().get();
+        let mut target = path.clone().into_os_string();
+        target.push(format!(".stale-{stamp}"));
+        std::fs::rename(path, &target).map_err(err)?;
+        tracing::warn!(from = %path.display(), to = ?target, "moved stale crypto store aside");
+        Ok(())
     }
 
     /// After a new device was created, delete the agent's previous devices (same display
@@ -240,6 +322,26 @@ fn password_auth(user: &UserId, password: &str, session: Option<String>) -> uiaa
     uiaa::AuthData::Password(auth)
 }
 
+/// Errors that retrying can't fix: the session was revoked.
+fn is_fatal(e: &matrix_sdk::Error) -> bool {
+    matches!(
+        e.client_api_error_kind(),
+        Some(matrix_sdk::ruma::api::error::ErrorKind::UnknownToken(_))
+    )
+}
+
+/// Whether the homeserver still has device keys for `device` (it loses them when the device
+/// is deleted, even if a login with the same ID recreates the device).
+async fn device_keys_on_server(client: &Client, user: &UserId, device: &str) -> Result<bool> {
+    let mut request = get_keys::v3::Request::new();
+    request.device_keys.insert(user.to_owned(), Vec::new());
+    let response = client.send(request).await.map_err(err)?;
+    Ok(response
+        .device_keys
+        .get(user)
+        .is_some_and(|devices| devices.keys().any(|d| d.as_str() == device)))
+}
+
 /// Make the store directory private to the agent's user (it holds key material).
 fn restrict_permissions(path: &std::path::Path) {
     #[cfg(unix)]
@@ -293,63 +395,29 @@ impl ChannelAdapter for MatrixChannel {
         self.client.get()?.user_id().map(ToString::to_string)
     }
 
+    fn is_ready(&self) -> bool {
+        self.synced.load(Ordering::Acquire)
+    }
+
     async fn connect(&self) -> Result<()> {
         if self.client.get().is_some() {
             return Ok(());
         }
-        let cfg = &self.config;
-        let user = parse_user(&cfg.user, &cfg.homeserver)?;
-
-        // The device belongs to the crypto store: reuse it, or start a new one with a new store.
-        let saved_device = if store_is_new(&cfg.store_path) {
-            None
-        } else {
-            match std::fs::read_to_string(cfg.store_path.join(DEVICE_FILE)) {
-                Ok(id) => Some(id.trim().to_owned()),
-                Err(_) if cfg.access_token.is_some() => None,
-                Err(e) => {
-                    return Err(err(format!(
-                        "crypto store {} has no {DEVICE_FILE} file ({e}); \
-                         delete the directory to start with a new device",
-                        cfg.store_path.display()
-                    )));
+        let user = parse_user(&self.config.user, &self.config.homeserver)?;
+        // At most one recovery: a stale store is moved aside and we start over once.
+        for attempt in 0..2 {
+            match self.try_connect(&user).await? {
+                Some(client) => {
+                    self.client
+                        .set(client)
+                        .map_err(|_| err("connect() called concurrently"))?;
+                    return Ok(());
                 }
+                None if attempt == 0 => self.move_stale_store()?,
+                None => break,
             }
-        };
-
-        // Crypto-only persistence: everything else uses the in-memory defaults.
-        let crypto_store =
-            SqliteCryptoStore::open(&cfg.store_path, cfg.store_passphrase.as_deref())
-                .await
-                .map_err(err)?;
-        restrict_permissions(&cfg.store_path);
-        let stores =
-            StoreConfig::new(CrossProcessLockConfig::SingleProcess).crypto_store(crypto_store);
-
-        let client = Client::builder()
-            .homeserver_url(&cfg.homeserver)
-            .store_config(stores)
-            .build()
-            .await
-            .map_err(err)?;
-
-        let new_device = self.login(&client, &user, saved_device.as_deref()).await?;
-        if new_device {
-            self.remove_old_devices(&client, &user).await;
         }
-        if cfg.cross_signing {
-            self.setup_cross_signing(&client, &user).await;
-        }
-        tracing::info!(
-            user = %user,
-            device = ?client.device_id(),
-            homeserver = %cfg.homeserver,
-            "matrix connected"
-        );
-        self.client
-            .set(client)
-            .map_err(|_| err("connect() called concurrently"))?;
-        Ok(())
+        Err(err("could not set up a usable matrix device"))
     }
 
     async fn run(&self, tx: mpsc::Sender<Envelope>, shutdown: CancellationToken) -> Result<()> {
@@ -370,14 +438,31 @@ impl ChannelAdapter for MatrixChannel {
         let started = MilliSecondsSinceUnixEpoch::now();
 
         // Initial sync: rebuild room state in memory. Its timeline is deliberately not handled.
-        tokio::select! {
-            () = shutdown.cancelled() => return Ok(()),
-            r = client.sync_once(settings.clone()) => { r.map_err(err)?; }
+        // Retried with backoff: the homeserver may be briefly unavailable at startup.
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            let result = tokio::select! {
+                () = shutdown.cancelled() => return Ok(()),
+                r = client.sync_once(settings.clone()) => r,
+            };
+            match result {
+                Ok(_) => break,
+                Err(e) if is_fatal(&e) => return Err(err(format!("initial sync: {e}"))),
+                Err(e) => {
+                    tracing::warn!(error = %e, retry_in = ?backoff, "matrix initial sync failed");
+                    tokio::select! {
+                        () = shutdown.cancelled() => return Ok(()),
+                        () = tokio::time::sleep(backoff) => {}
+                    }
+                    backoff = (backoff * 2).min(Duration::from_secs(60));
+                }
+            }
         }
         tracing::info!(
             rooms = client.joined_rooms().len(),
             "matrix initial sync done"
         );
+        self.synced.store(true, Ordering::Release);
 
         let msg_tx = tx.clone();
         client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room| {
@@ -418,13 +503,14 @@ impl ChannelAdapter for MatrixChannel {
                 r = client.sync_once(settings.clone()) => r,
             };
             match result {
-                Ok(_) => backoff = Duration::from_secs(1),
+                Ok(_) => {
+                    backoff = Duration::from_secs(1);
+                    self.synced.store(true, Ordering::Release);
+                }
                 Err(e) => {
-                    if matches!(
-                        e.client_api_error_kind(),
-                        Some(matrix_sdk::ruma::api::error::ErrorKind::UnknownToken(_))
-                    ) {
-                        return Err(err("access token rejected (logged out?)"));
+                    self.synced.store(false, Ordering::Release);
+                    if is_fatal(&e) {
+                        return Err(err(format!("sync: {e}")));
                     }
                     tracing::warn!(error = %e, retry_in = ?backoff, "matrix sync failed");
                     tokio::select! {
@@ -435,6 +521,7 @@ impl ChannelAdapter for MatrixChannel {
                 }
             }
         }
+        self.synced.store(false, Ordering::Release);
         Ok(())
     }
 

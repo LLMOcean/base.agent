@@ -14,17 +14,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use std::sync::atomic::Ordering;
+
 use agent_context::{ContextStore, ConversationKey, Dedupe};
 use agent_core::{
     Agent, AgentIdentity, ChannelAdapter, ChannelId, Envelope, HistoryEntry, InitContext,
     MessageKind, MiddlewareStack, Outgoing, Reply, Router, TurnContext,
 };
+use agent_telemetry::{Metrics, Outcome};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::config::{PipelineConfig, Settings};
+use crate::http::{self, Status};
 
 /// State shared by all conversation workers.
 struct Shared {
@@ -33,6 +37,7 @@ struct Shared {
     router: Router,
     context: ContextStore,
     permits: Semaphore,
+    metrics: Arc<Metrics>,
 }
 
 /// Run an agent on the given channels until `shutdown` is cancelled or all channels finish.
@@ -50,7 +55,22 @@ pub async fn run_with<A: Agent>(
         runtime,
         pipeline,
         context,
+        http: http_cfg,
     } = settings;
+
+    // HTTP first, so liveness and metrics are available while channels connect.
+    let metrics = Arc::new(Metrics::new());
+    let status = Status::new(channels.clone(), Arc::clone(&metrics));
+    let http_stop = CancellationToken::new();
+    let http_task = if http_cfg.enabled {
+        Some(
+            http::serve(&http_cfg, Arc::clone(&status), http_stop.clone())
+                .await?
+                .1,
+        )
+    } else {
+        None
+    };
 
     // Connect every channel first (fail fast) and learn the agent's own user IDs.
     let mut identity = identity;
@@ -78,6 +98,8 @@ pub async fn run_with<A: Agent>(
     let registry: HashMap<ChannelId, Arc<dyn ChannelAdapter>> =
         channels.iter().map(|c| (c.id(), Arc::clone(c))).collect();
 
+    let _ = status.card.set(card_json(&card, &identity, &channels));
+
     tracing::info!(
         agent = %identity.id,
         name = %card.name,
@@ -93,19 +115,32 @@ pub async fn run_with<A: Agent>(
         router,
         context: ContextStore::new(&context),
         permits: Semaphore::new(runtime.max_concurrency.max(1)),
+        metrics,
     });
 
     // Channels → inbound queue.
     let (tx, rx) = mpsc::channel::<Envelope>(runtime.queue_size.max(1));
+    // A channel failing for good stops the whole agent with an error, so a supervisor
+    // (systemd, Docker, Kubernetes) restarts it instead of seeing a clean exit.
+    let failure: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
     let mut adapters = JoinSet::new();
     for channel in channels {
         let tx = tx.clone();
         let token = shutdown.child_token();
+        let stop_all = shutdown.clone();
+        let failure = Arc::clone(&failure);
         adapters.spawn(async move {
             let id = channel.id();
             match channel.run(tx, token).await {
                 Ok(()) => tracing::info!(channel = %id, "channel stopped"),
-                Err(e) => tracing::error!(channel = %id, error = %e, "channel stopped with error"),
+                Err(e) => {
+                    tracing::error!(channel = %id, error = %e, "channel failed; stopping agent");
+                    failure
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get_or_insert(format!("channel `{id}` failed: {e}"));
+                    stop_all.cancel();
+                }
             }
         });
     }
@@ -124,9 +159,11 @@ pub async fn run_with<A: Agent>(
         conversations: HashMap::new(),
         workers: JoinSet::new(),
     };
+    status.ready.store(true, Ordering::Release);
     let mut workers = dispatcher.run(rx, shutdown.clone()).await;
 
     // Shutdown: stop channels, let workers finish queued and in-flight messages.
+    status.ready.store(false, Ordering::Release);
     shutdown.cancel();
     let timeout = Duration::from_secs(runtime.shutdown_timeout_secs);
     let drained = tokio::time::timeout(timeout, async {
@@ -138,6 +175,18 @@ pub async fn run_with<A: Agent>(
         tracing::warn!("in-flight work did not finish within {timeout:?}; aborting");
         workers.abort_all();
         adapters.abort_all();
+    }
+    http_stop.cancel();
+    if let Some(task) = http_task {
+        let _ = task.await;
+    }
+    let failure = failure
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(failure) = failure {
+        tracing::error!(%failure, "agent stopped after a channel failure");
+        anyhow::bail!(failure);
     }
     tracing::info!("agent stopped");
     Ok(())
@@ -184,16 +233,21 @@ impl Dispatcher {
     }
 
     async fn dispatch(&mut self, env: Envelope) {
+        let metrics = &self.shared.metrics;
+        metrics.received(env.channel.as_str());
         if !self.dedupe.first_seen(&env.channel, &env.id) {
             tracing::debug!(msg_id = %env.id, channel = %env.channel, "duplicate dropped");
+            metrics.dropped(env.channel.as_str(), "duplicate");
             return;
         }
         if let Some(reason) = rejection(&env, &self.shared.identity, &self.filters) {
             tracing::debug!(msg_id = %env.id, channel = %env.channel, reason, "message filtered");
+            metrics.dropped(env.channel.as_str(), reason);
             return;
         }
         let Some(channel) = self.registry.get(&env.channel).cloned() else {
             tracing::warn!(channel = %env.channel, "message from unregistered channel dropped");
+            metrics.dropped(env.channel.as_str(), "unknown_channel");
             return;
         };
 
@@ -234,6 +288,9 @@ impl Dispatcher {
             }
         }
         tracing::warn!(msg_id = %env.id, "conversation worker unavailable; message dropped");
+        self.shared
+            .metrics
+            .dropped(env.channel.as_str(), "worker_unavailable");
     }
 
     /// Forget a finished worker's sender unless a new worker already replaced it.
@@ -287,6 +344,7 @@ async fn worker(
     done: CancellationToken,
 ) -> ConversationKey {
     let _done = done.drop_guard(); // cancelled on exit, even on panic
+    let _active = shared.metrics.conversation();
     if let Some(previous) = previous {
         previous.cancelled().await;
     }
@@ -325,6 +383,7 @@ async fn process(
         let Ok(_permit) = shared.permits.acquire().await else {
             return; // semaphore closed: shutting down
         };
+        let _in_flight = shared.metrics.in_flight();
         let started = Instant::now();
 
         let history = shared.context.recent(key);
@@ -332,37 +391,77 @@ async fn process(
 
         let mut ctx = TurnContext::new(Arc::clone(&shared.identity), Arc::clone(channel))
             .with_history(history);
-        let outcome = match shared.stack.run(&mut ctx, &env, &shared.router).await {
-            Ok(Reply::None) => "no_reply",
+        let reply = shared
+            .stack
+            .run(&mut ctx, &env, &shared.router)
+            .instrument(tracing::info_span!("handle"))
+            .await;
+        let outcome = match reply {
+            Ok(Reply::None) => Outcome::NoReply,
             Ok(Reply::Message(content)) => {
                 let out = Outgoing::reply_to(&env, content);
-                match channel.send(out.clone()).await {
+                match channel
+                    .send(out.clone())
+                    .instrument(tracing::info_span!("send"))
+                    .await
+                {
                     Ok(id) => {
                         shared
                             .context
                             .push(key, HistoryEntry::outbound(&shared.identity, id, &out));
-                        "replied"
+                        Outcome::Replied
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "failed to send reply");
-                        "send_failed"
+                        Outcome::SendFailed
                     }
                 }
             }
             Err(e) => {
                 tracing::warn!(error = %e, "handler failed");
-                "handler_failed"
+                Outcome::HandlerFailed
             }
         };
+        let elapsed = started.elapsed();
+        shared
+            .metrics
+            .handled(env.channel.as_str(), outcome, elapsed.as_secs_f64());
         tracing::debug!(
-            outcome,
+            outcome = outcome.as_str(),
             command = ctx.command.as_ref().map(|c| c.name.as_str()),
-            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
             "message handled"
         );
     }
     .instrument(span)
     .await;
+}
+
+/// The agent card as served at `/.well-known/agent-card.json`: the agent's own card plus its
+/// identity and channels (A2A-card-shaped; extended in M5).
+fn card_json(
+    card: &agent_core::AgentCard,
+    identity: &AgentIdentity,
+    channels: &[Arc<dyn ChannelAdapter>],
+) -> serde_json::Value {
+    let mut value = serde_json::to_value(card).unwrap_or_default();
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("agent_id".into(), identity.id.clone().into());
+        obj.insert(
+            "channels".into(),
+            channels
+                .iter()
+                .map(|c| {
+                    serde_json::json!({
+                        "id": c.id(),
+                        "user_id": c.user_id(),
+                        "capabilities": c.capabilities(),
+                    })
+                })
+                .collect(),
+        );
+    }
+    value
 }
 
 #[cfg(test)]

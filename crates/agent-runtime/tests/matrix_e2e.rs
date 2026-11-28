@@ -287,6 +287,70 @@ async fn encrypted_dm_roundtrip_survives_restart_without_plaintext_on_disk() {
     let _ = std::fs::remove_dir_all(&store);
 }
 
+/// Smoke test against an agent that is already running (e.g. the `agent` compose service):
+/// alice DMs it and expects the echo. `./deploy/dev.sh up-all`, then:
+/// `cargo test -p agent-runtime --test matrix_e2e running_agent -- --ignored`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a running agent: ./deploy/dev.sh up-all"]
+async fn running_agent_replies_in_encrypted_dm() {
+    let alice = matrix_sdk::Client::builder()
+        .homeserver_url(homeserver())
+        .build()
+        .await
+        .unwrap();
+    alice
+        .matrix_auth()
+        .login_username("alice", &env("E2E_ALICE_PASSWORD", "alice-dev-password"))
+        .send()
+        .await
+        .unwrap();
+    alice.sync_once(SyncSettings::default()).await.unwrap();
+    let bot: OwnedUserId = BOT.parse().unwrap();
+    let (tx, mut inbox) = mpsc::unbounded_channel();
+    let bot_id = bot.clone();
+    alice.add_event_handler(
+        move |ev: OriginalSyncRoomMessageEvent, enc: Option<EncryptionInfo>| {
+            let tx = tx.clone();
+            let bot = bot_id.clone();
+            async move {
+                if ev.sender == bot
+                    && let MessageType::Text(t) = &ev.content.msgtype
+                {
+                    let _ = tx.send((t.body.clone(), enc.is_some()));
+                }
+            }
+        },
+    );
+    let syncer = alice.clone();
+    let alice_sync = tokio::spawn(async move {
+        let _ = syncer
+            .sync(SyncSettings::default().timeout(Duration::from_secs(5)))
+            .await;
+    });
+    let room = alice.create_dm(&bot).await.unwrap();
+    let joined = async {
+        loop {
+            if let Ok(Some(m)) = room.get_member(&bot).await
+                && *m.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Join
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), joined)
+        .await
+        .expect("agent did not join the DM");
+    let text = format!("smoke-{}", unique());
+    room.send(RoomMessageEventContent::text_plain(&text))
+        .await
+        .unwrap();
+    expect_reply(&mut inbox, &text).await;
+    eprintln!("running agent replied (encrypted)");
+    alice_sync.abort();
+    let _ = room.leave().await;
+}
+
 fn tracing_subscriber_init() -> Option<()> {
     // Logs only with RUST_LOG set, e.g. RUST_LOG=info,matrix_sdk=warn
     std::env::var("RUST_LOG").ok()?;

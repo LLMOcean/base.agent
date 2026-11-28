@@ -6,6 +6,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 ## [Unreleased]
 
 ### Added
+- M3 operations: `agent-telemetry` crate (text/JSON logs, OTLP/HTTP trace export via
+  `telemetry.otlp_endpoint` or `OTEL_EXPORTER_OTLP_ENDPOINT`, Prometheus metrics: received,
+  dropped by reason, handled by outcome, handling latency, in-flight, active conversations);
+  HTTP endpoints `/healthz`, `/readyz`, `/.well-known/agent-card.json`, `/metrics`
+  (`http:` config); `handle`/`send` spans per message; `telemetry.trace_filter` (default
+  drops matrix-sdk/ruma/HTTP-stack spans); log and trace filters are independent.
+- `ChannelAdapter::is_ready()` (Matrix: ready while syncing works).
+- `deploy/Dockerfile` (generic agent image, non-root, `/app/data` volume); compose profiles
+  `observability` (Jaeger 2.23.0) and `agent`; `dev.sh up-all`.
+- Matrix: stale-store recovery when the device's keys are gone from the server (store moved to
+  `<store_path>.stale-<ms>`); initial sync retried with backoff.
 - M2 Matrix adapter (`channel-matrix`, default feature `matrix`): E2EE via matrix-sdk 0.20 with
   an encrypted crypto-only SQLite store (state, event cache, media in memory); device owned by
   the store (saved `device_id`, new device + old-device cleanup for a new store); cross-signing
@@ -28,6 +39,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
   (terminal and in-memory channels), echo agent in `agent/`.
 
 ### Changed
+- A channel failing for good now stops the agent with an error (non-zero exit) so supervisors
+  restart it; previously the agent exited cleanly.
+- Matrix ignores the login response's well-known homeserver hint: the configured `homeserver`
+  always wins (the hint broke agents reaching Synapse via an internal address).
+- Logging is initialized after config load (from `telemetry:`); `RUST_LOG` still wins.
 - MSRV 1.96 (required by matrix-sdk 0.20).
 - Default log filter quiets matrix-sdk's internal noise when `RUST_LOG` is unset.
 - `run_with` takes `Settings` (runtime + pipeline + context) instead of `RuntimeConfig`.

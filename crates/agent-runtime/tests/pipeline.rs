@@ -282,3 +282,54 @@ async fn shutdown_finishes_in_flight_messages() {
     assert_eq!(t.text().await, "finished");
     t.task.await.unwrap();
 }
+
+/// A channel whose `run` fails right away.
+struct Failing;
+#[async_trait]
+impl ChannelAdapter for Failing {
+    fn id(&self) -> ChannelId {
+        "failing".into()
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::plain()
+    }
+    async fn run(
+        &self,
+        _tx: tokio::sync::mpsc::Sender<Envelope>,
+        _shutdown: CancellationToken,
+    ) -> Result<()> {
+        Err(Error::channel("failing", "connection lost for good"))
+    }
+    async fn send(&self, _out: Outgoing) -> Result<MessageId> {
+        Ok("x".into())
+    }
+}
+
+#[tokio::test]
+async fn a_failing_channel_stops_the_agent_with_an_error() {
+    // The healthy memory channel keeps running; the failing one must still stop everything.
+    let (memory, _h) = MemoryChannel::new("mem");
+    let channels: Vec<Arc<dyn ChannelAdapter>> = vec![memory, Arc::new(Failing)];
+    let identity = AgentIdentity {
+        id: "test".into(),
+        name: "Test".into(),
+        user_ids: vec![],
+    };
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        agent_runtime::run_with::<TestAgent>(
+            identity,
+            NoConfig {},
+            channels,
+            Settings::default(),
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("agent did not stop");
+    let err = result.expect_err("agent must fail when a channel fails");
+    assert!(
+        err.to_string().contains("connection lost for good"),
+        "{err}"
+    );
+}

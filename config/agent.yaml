@@ -16,5 +16,9 @@ channels:
     invite_allowlist: ["*:localhost"]
     # password / store_passphrase: BASE_AGENT__CHANNELS__MATRIX__PASSWORD, ..._STORE_PASSPHRASE
 
+http:
+  enabled: true
+  bind: 127.0.0.1:8090   # /healthz /readyz /metrics /.well-known/agent-card.json
+
 agent:
   prefix: ""

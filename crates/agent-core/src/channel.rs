@@ -43,6 +43,12 @@ pub trait ChannelAdapter: Send + Sync {
         Ok(())
     }
 
+    /// Whether the channel is currently able to receive and send (used by `/readyz`).
+    /// Default: always ready.
+    fn is_ready(&self) -> bool {
+        true
+    }
+
     /// The agent's own user ID on this channel, once connected (e.g. `@echo-agent:example.org`).
     /// The runtime adds it to the agent identity for loop protection and mention detection.
     fn user_id(&self) -> Option<String> {
