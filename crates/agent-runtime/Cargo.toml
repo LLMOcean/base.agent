@@ -1,0 +1,30 @@
+[package]
+name = "agent-runtime"
+description = "Process runtime for base-agent: config, channel wiring, message loop, shutdown."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["cli"]
+cli = ["dep:channel-cli"]
+
+[dependencies]
+agent-core.workspace = true
+anyhow.workspace = true
+channel-cli = { workspace = true, optional = true }
+clap.workspace = true
+figment.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+channel-cli.workspace = true
+
+[lints]
+workspace = true

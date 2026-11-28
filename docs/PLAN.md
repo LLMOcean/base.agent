@@ -92,7 +92,7 @@ impl Agent for WeatherAgent {
 
     fn card(&self) -> AgentCard { /* name, skills, capabilities */ }
 
-    async fn init(cfg: Self::Config, rt: &RuntimeHandle) -> Result<Self>;
+    async fn init(cfg: Self::Config, ctx: &InitContext) -> Result<Self>;
 
     fn routes(&self, r: &mut Router) {
         r.command("weather", WeatherCommand);
@@ -178,11 +178,11 @@ pub struct Envelope {
 pub trait ChannelAdapter: Send + Sync {
     fn id(&self) -> ChannelId;
     fn capabilities(&self) -> Capabilities; // threads, edits, reactions, max_len, markdown
-    async fn start(&self, tx: mpsc::Sender<Envelope>) -> Result<()>;
+    /// Receive until `shutdown` is cancelled or the source ends.
+    async fn run(&self, tx: mpsc::Sender<Envelope>, shutdown: CancellationToken) -> Result<()>;
     async fn send(&self, out: Outgoing) -> Result<MessageId>;
-    async fn edit(&self, id: &MessageId, out: Outgoing) -> Result<()>;
-    async fn typing(&self, conv: &ConversationId, on: bool) -> Result<()>;
-    async fn shutdown(&self) -> Result<()>;
+    async fn edit(&self, id: &MessageId, out: Outgoing) -> Result<()>;       // default: no-op
+    async fn typing(&self, conv: &ConversationId, on: bool) -> Result<()>;  // default: no-op
 }
 
 #[async_trait]

@@ -1,0 +1,10 @@
+/target
+.env
+.env.*
+!.env.example
+
+# Runtime state (Matrix crypto store, sync tokens) — never commit
+/data
+*.sqlite
+*.sqlite3
+*.db

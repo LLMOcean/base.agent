@@ -1,0 +1,39 @@
+//! Core types and traits for `base-agent`.
+//!
+//! Handlers and middleware only ever see the channel-neutral types in this crate
+//! ([`Envelope`], [`TurnContext`], [`Reply`]); channel crates translate to and from them.
+//! This crate must never depend on a channel crate.
+
+mod agent;
+mod card;
+mod channel;
+mod context;
+mod error;
+mod handler;
+mod middleware;
+mod router;
+mod types;
+
+pub use agent::{Agent, InitContext};
+pub use card::{AgentCard, Skill};
+pub use channel::{Capabilities, ChannelAdapter};
+pub use context::{Command, TurnContext};
+pub use error::{Error, Result};
+pub use handler::{Handler, Ignore};
+pub use middleware::{Middleware, MiddlewareStack, Next};
+pub use router::Router;
+pub use types::{
+    AgentIdentity, ChannelId, Content, ConversationId, Envelope, MessageId, Outgoing, Reply,
+    Sender, ThreadId,
+};
+
+/// Everything an agent implementation usually needs.
+pub mod prelude {
+    pub use crate::{
+        Agent, AgentCard, AgentIdentity, Capabilities, ChannelAdapter, ChannelId, Command, Content,
+        ConversationId, Envelope, Error, Handler, Ignore, InitContext, MessageId, Middleware,
+        MiddlewareStack, Next, Outgoing, Reply, Result, Router, Sender, Skill, ThreadId,
+        TurnContext,
+    };
+    pub use async_trait::async_trait;
+}

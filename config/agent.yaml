@@ -1,0 +1,13 @@
+# FORK-OWNED agent configuration. See agent.example.yaml for all keys.
+# No secrets here — use BASE_AGENT__* environment variables.
+
+identity:
+  id: echo-agent
+  name: echo
+
+channels:
+  cli:
+    enabled: true
+
+agent:
+  prefix: ""

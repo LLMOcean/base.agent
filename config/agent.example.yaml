@@ -1,0 +1,21 @@
+# Reference configuration for base-agent (upstream-owned; copy to agent.yaml).
+# Every key can be overridden with BASE_AGENT__<SECTION>__<KEY>, e.g.
+#   BASE_AGENT__IDENTITY__NAME="Echo"   BASE_AGENT__AGENT__PREFIX=">> "
+# Secrets (tokens, passwords) must come from environment variables, never this file.
+
+identity:
+  id: echo-agent           # stable agent id
+  name: Echo               # display name
+  user_ids: []             # the agent's own user ids on channels (loop protection, mentions)
+
+channels:
+  cli:
+    enabled: true          # chat with the agent on stdin/stdout
+
+runtime:
+  queue_size: 256          # inbound queue capacity (backpressure when full)
+  shutdown_timeout_secs: 10
+
+# Agent-specific settings, deserialized into the agent's `Config` type.
+agent:
+  prefix: ""
