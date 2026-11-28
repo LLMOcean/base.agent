@@ -197,6 +197,8 @@ pub struct Outgoing {
     pub thread: Option<ThreadId>,
     pub reply_to: Option<MessageId>,
     pub content: Content,
+    /// Users to mention (notify), e.g. the peer a task is addressed to.
+    pub mentions: Vec<String>,
 }
 
 impl Outgoing {
@@ -207,6 +209,7 @@ impl Outgoing {
             thread: None,
             reply_to: None,
             content,
+            mentions: Vec::new(),
         }
     }
 
@@ -217,7 +220,15 @@ impl Outgoing {
             thread: msg.thread.clone(),
             reply_to: Some(msg.id.clone()),
             content,
+            mentions: Vec::new(),
         }
+    }
+
+    /// Mention these users.
+    #[must_use]
+    pub fn with_mentions(mut self, mentions: Vec<String>) -> Self {
+        self.mentions = mentions;
+        self
     }
 }
 

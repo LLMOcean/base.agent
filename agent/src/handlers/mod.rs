@@ -26,6 +26,30 @@ impl Handler for Echo {
     }
 }
 
+/// The `echo` skill as a task from another agent: `{"text": "..."}` → the same text.
+#[derive(Debug, Clone)]
+pub struct EchoTask {
+    prefix: String,
+}
+
+impl EchoTask {
+    pub fn new(prefix: String) -> Self {
+        Self { prefix }
+    }
+}
+
+#[async_trait]
+impl Handler for EchoTask {
+    async fn handle(&self, ctx: &mut TurnContext, _msg: &Envelope) -> Result<Reply> {
+        let input = ctx.task.as_ref().map(|t| &t.input);
+        let text = input
+            .and_then(|i| i.get("text"))
+            .and_then(|t| t.as_str())
+            .ok_or_else(|| Error::handler("input must be {\"text\": \"...\"}"))?;
+        Ok(Reply::text(format!("{}{}", self.prefix, text)))
+    }
+}
+
 /// Lists the agent's skills from its card.
 pub struct Help {
     text: String,

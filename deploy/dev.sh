@@ -18,11 +18,15 @@ AGENT=${AGENT:-echo-agent}
 AGENT_DEV_PASSWORD="$AGENT-dev-password"
 export AGENT_DEV_PASSWORD
 
-# Dev users: name:password:admin. echo-agent is used by the framework's own e2e tests.
+# Dev users: name:password:admin. e2e-agent/e2e-peer belong to the framework's e2e tests, so
+# they never share an account with a dev agent that is running.
 USERS=(
   "admin:admin-dev-password:yes"
   "alice:alice-dev-password:no"
   "echo-agent:echo-agent-dev-password:no"
+  "e2e-agent:e2e-agent-dev-password:no"
+  "e2e-asker:e2e-asker-dev-password:no"
+  "e2e-peer:e2e-peer-dev-password:no"
 )
 [[ $AGENT == echo-agent ]] || USERS+=("$AGENT:$AGENT_DEV_PASSWORD:no")
 

@@ -4,6 +4,7 @@
 //! ([`Envelope`], [`TurnContext`], [`Reply`]); channel crates translate to and from them.
 //! This crate must never depend on a channel crate.
 
+pub mod a2a;
 mod agent;
 mod card;
 mod channel;
@@ -14,6 +15,7 @@ mod middleware;
 mod router;
 mod types;
 
+pub use a2a::{AgentMessage, PeerAgent, TaskClient, TaskRequest, TaskState, TaskStatus};
 pub use agent::{Agent, InitContext};
 pub use card::{AgentCard, Skill};
 pub use channel::{Capabilities, ChannelAdapter};
@@ -35,5 +37,6 @@ pub mod prelude {
         MessageKind, Middleware, MiddlewareStack, Next, Outgoing, Reply, Result, Router, Sender,
         Skill, ThreadId, TurnContext,
     };
+    pub use crate::{AgentMessage, PeerAgent, TaskRequest, TaskState, TaskStatus};
     pub use async_trait::async_trait;
 }

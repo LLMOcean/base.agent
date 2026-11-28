@@ -13,6 +13,7 @@ async-trait.workspace = true
 matrix-sdk.workspace = true
 matrix-sdk-sqlite.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true

@@ -8,7 +8,46 @@ use matrix_sdk::ruma::events::room::message::{
 };
 use matrix_sdk::ruma::{EventId, OwnedEventId};
 
-use crate::{MATRIX_CHANNEL, err};
+use crate::{AGENT_MARKER, MATRIX_CHANNEL, PAYLOAD_KEY, err};
+
+/// Fields our adapter adds to `m.room.message` content, read from the raw event (the typed
+/// event drops unknown fields).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Extras {
+    /// `io.baseagent.payload`: structured agent-to-agent content.
+    pub payload: Option<serde_json::Value>,
+    /// `io.baseagent.agent`: the sender is a base-agent agent.
+    pub from_agent: bool,
+}
+
+impl Extras {
+    pub(crate) fn from_raw(raw: &serde_json::value::RawValue) -> Self {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
+            return Self::default();
+        };
+        let content = &event["content"];
+        Self {
+            payload: content.get(PAYLOAD_KEY).cloned(),
+            from_agent: content.get(AGENT_MARKER).is_some(),
+        }
+    }
+}
+
+/// Outgoing content as JSON, with our extra fields added (marker always, payload if any).
+pub(crate) fn content_json(
+    content: &matrix_sdk::ruma::events::room::message::RoomMessageEventContent,
+    payload: Option<&serde_json::Value>,
+) -> Result<serde_json::Value> {
+    let mut json = serde_json::to_value(content).map_err(err)?;
+    let obj = json
+        .as_object_mut()
+        .ok_or_else(|| err("message content is not an object"))?;
+    obj.insert(AGENT_MARKER.into(), serde_json::json!(true));
+    if let Some(payload) = payload {
+        obj.insert(PAYLOAD_KEY.into(), payload.clone());
+    }
+    Ok(json)
+}
 
 /// Text body of supported message types; `None` for media and other types (ignored for now).
 fn body(msgtype: &MessageType) -> Option<(&str, bool)> {
@@ -26,7 +65,11 @@ pub(crate) async fn is_direct(room: &Room) -> bool {
 }
 
 /// Convert a Matrix message into an envelope. Returns `None` for unsupported message types.
-pub(crate) async fn envelope(ev: &OriginalSyncRoomMessageEvent, room: &Room) -> Option<Envelope> {
+pub(crate) async fn envelope(
+    ev: &OriginalSyncRoomMessageEvent,
+    extras: Extras,
+    room: &Room,
+) -> Option<Envelope> {
     let mut kind = MessageKind::Message;
     let mut thread = None;
     let mut reply_to = None;
@@ -55,8 +98,9 @@ pub(crate) async fn envelope(ev: &OriginalSyncRoomMessageEvent, room: &Room) -> 
     let sender = Sender {
         id: ev.sender.to_string(),
         display_name,
-        // Matrix has no bot flag; `m.notice` is the convention for automated senders.
-        is_bot: is_notice,
+        // Matrix has no bot flag: our agents mark their messages; `m.notice` is the
+        // convention for other automated senders.
+        is_bot: is_notice || extras.from_agent,
     };
     let mentions = ev
         .content
@@ -70,7 +114,12 @@ pub(crate) async fn envelope(ev: &OriginalSyncRoomMessageEvent, room: &Room) -> 
         MATRIX_CHANNEL,
         room.room_id().to_string(),
         sender,
-        Content::text(text),
+        match extras.payload {
+            Some(payload) if kind == MessageKind::Message => {
+                Content::text(text).with_payload(payload)
+            }
+            _ => Content::text(text),
+        },
     )
     .direct(is_direct(room).await)
     .with_kind(kind)

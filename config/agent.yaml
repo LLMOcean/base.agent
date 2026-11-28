@@ -14,6 +14,8 @@ channels:
     user: "@echo-agent:localhost"
     store_path: data/matrix
     invite_allowlist: ["*:localhost"]
+    registry_room: "#agents:localhost"  # discovery: agents publish their cards here
+    create_registry_room: true          # dev: create it if missing
     # password / store_passphrase: BASE_AGENT__CHANNELS__MATRIX__PASSWORD, ..._STORE_PASSPHRASE
 
 http:

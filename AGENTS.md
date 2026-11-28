@@ -12,6 +12,8 @@ process, connects to messaging channels (Matrix/Element as the backbone, plus Ma
 reads messages and responds — with or without an LLM. New agents are created by **forking** this repo.
 
 Full design and milestones: [`docs/PLAN.md`](docs/PLAN.md). Read it before making structural changes.
+Agent-to-agent wire format: [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — keep it in sync with
+`agent_core::a2a` and the Matrix adapter.
 If this repo is a fork, also read [`agent/README.md`](agent/README.md) for agent-specific context.
 
 ## Repository zones (critical)
@@ -100,6 +102,12 @@ All of fmt, clippy and tests must pass before a change is considered done.
 - **Add a handler (fork):** implement `Handler` in `agent/src/handlers/`, register it in
   `Agent::routes`. Recent conversation messages are available via `ctx.history()`
   (in memory only; don't copy them anywhere persistent).
+- **Serve a skill to other agents (fork):** list it in `Agent::card`, register
+  `r.task("<skill-id>", Handler)`; the handler reads `ctx.task` and its reply becomes the output.
+- **Use another agent (fork):** `ctx.find_peer("<skill>")`, then `ctx.request(&peer.user_id,
+  skill, input, timeout)`. A `Failed` status is a normal result, not an error.
+- **Matrix tests:** every e2e test uses its own Matrix accounts (agents delete their account's
+  old devices, so shared accounts break parallel tests).
 - **Add a channel adapter (upstream):** new crate `crates/channel-<name>`, implement
   `ChannelAdapter`, declare honest `Capabilities`, map to/from `Envelope`, add a feature flag in
   `agent-runtime`, document config keys in `config/agent.example.yaml`.

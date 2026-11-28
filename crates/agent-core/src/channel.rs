@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{ChannelId, ConversationId, Envelope, MessageId, Outgoing, Result};
+use crate::{ChannelId, ConversationId, Envelope, Error, MessageId, Outgoing, PeerAgent, Result};
 
 /// What a channel supports, so replies can degrade gracefully.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +65,25 @@ pub trait ChannelAdapter: Send + Sync {
     /// Edit a previously sent message. Default: unsupported, sends nothing.
     async fn edit(&self, _id: &MessageId, _out: Outgoing) -> Result<()> {
         Ok(())
+    }
+
+    /// Publish the agent's card so peers can discover it (Matrix: registry room state).
+    /// Called by the runtime after the agent is initialized. Default: not supported, no-op.
+    async fn publish_card(&self, _card: &serde_json::Value) -> Result<()> {
+        Ok(())
+    }
+
+    /// Other agents discoverable on this channel. Default: none.
+    async fn peers(&self) -> Result<Vec<PeerAgent>> {
+        Ok(Vec::new())
+    }
+
+    /// A private conversation with `user_id` (get or create), for sending tasks.
+    async fn direct_conversation(&self, _user_id: &str) -> Result<ConversationId> {
+        Err(Error::channel(
+            self.id().as_str(),
+            "direct conversations are not supported",
+        ))
     }
 
     /// Show or hide a typing indicator. Default: no-op.

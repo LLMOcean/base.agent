@@ -18,8 +18,8 @@ use std::sync::atomic::Ordering;
 
 use agent_context::{ContextStore, ConversationKey, Dedupe};
 use agent_core::{
-    Agent, AgentIdentity, ChannelAdapter, ChannelId, Envelope, HistoryEntry, InitContext,
-    MessageKind, MiddlewareStack, Outgoing, Reply, Router, TurnContext,
+    Agent, AgentIdentity, AgentMessage, ChannelAdapter, ChannelId, Envelope, HistoryEntry,
+    InitContext, MessageKind, MiddlewareStack, Outgoing, Reply, Router, TaskStatus, TurnContext,
 };
 use agent_telemetry::{Metrics, Outcome};
 use tokio::sync::{Semaphore, mpsc};
@@ -29,6 +29,7 @@ use tracing::Instrument;
 
 use crate::config::{PipelineConfig, Settings};
 use crate::http::{self, Status};
+use crate::tasks::TaskBroker;
 
 /// State shared by all conversation workers.
 struct Shared {
@@ -38,6 +39,7 @@ struct Shared {
     context: ContextStore,
     permits: Semaphore,
     metrics: Arc<Metrics>,
+    tasks: Arc<TaskBroker>,
 }
 
 /// Run an agent on the given channels until `shutdown` is cancelled or all channels finish.
@@ -98,7 +100,14 @@ pub async fn run_with<A: Agent>(
     let registry: HashMap<ChannelId, Arc<dyn ChannelAdapter>> =
         channels.iter().map(|c| (c.id(), Arc::clone(c))).collect();
 
-    let _ = status.card.set(card_json(&card, &identity, &channels));
+    let card_value = card_json(&card, &identity, &channels);
+    // Make the agent discoverable (Matrix: registry room). Not fatal: the agent still works.
+    for channel in &channels {
+        if let Err(e) = channel.publish_card(&card_value).await {
+            tracing::warn!(channel = %channel.id(), error = %e, "publishing agent card failed");
+        }
+    }
+    let _ = status.card.set(card_value);
 
     tracing::info!(
         agent = %identity.id,
@@ -106,6 +115,7 @@ pub async fn run_with<A: Agent>(
         version = %card.version,
         channels = ?registry.keys().map(ChannelId::as_str).collect::<Vec<_>>(),
         commands = ?router.command_names(),
+        skills = ?router.task_names(),
         "agent started"
     );
 
@@ -116,6 +126,7 @@ pub async fn run_with<A: Agent>(
         context: ContextStore::new(&context),
         permits: Semaphore::new(runtime.max_concurrency.max(1)),
         metrics,
+        tasks: TaskBroker::new(registry.clone()),
     });
 
     // Channels → inbound queue.
@@ -240,9 +251,24 @@ impl Dispatcher {
             metrics.dropped(env.channel.as_str(), "duplicate");
             return;
         }
-        if let Some(reason) = rejection(&env, &self.shared.identity, &self.filters) {
+        // Agent protocol messages skip the bot filter (agents are bots), but nothing else.
+        let protocol = AgentMessage::from_content(&env.content);
+        let rejected = if protocol.is_some() {
+            protocol_rejection(&env, &self.shared.identity)
+        } else {
+            rejection(&env, &self.shared.identity, &self.filters)
+        };
+        if let Some(reason) = rejected {
             tracing::debug!(msg_id = %env.id, channel = %env.channel, reason, "message filtered");
             metrics.dropped(env.channel.as_str(), reason);
+            return;
+        }
+        if let Some(AgentMessage::TaskStatus(status)) = protocol {
+            let task_id = status.task_id.clone();
+            if !self.shared.tasks.deliver(&env.sender.id, status) {
+                tracing::debug!(task_id, sender = %env.sender.id, "unsolicited task status dropped");
+                metrics.dropped(env.channel.as_str(), "unsolicited_status");
+            }
             return;
         }
         let Some(channel) = self.registry.get(&env.channel).cloned() else {
@@ -332,6 +358,17 @@ fn rejection(
     None
 }
 
+/// Filters for agent protocol messages (tasks, statuses): own and edited ones are dropped.
+fn protocol_rejection(env: &Envelope, identity: &AgentIdentity) -> Option<&'static str> {
+    if identity.user_ids.contains(&env.sender.id) {
+        return Some("own_message");
+    }
+    if env.kind == MessageKind::Edit {
+        return Some("edit");
+    }
+    None
+}
+
 /// Processes one conversation's messages in order. Exits when its queue closes or after
 /// `idle` without messages (the dispatcher starts a new worker on demand).
 async fn worker(
@@ -389,17 +426,34 @@ async fn process(
         let history = shared.context.recent(key);
         shared.context.push(key, HistoryEntry::inbound(&env));
 
+        let tasks: Arc<dyn agent_core::TaskClient> = Arc::clone(&shared.tasks) as _;
         let mut ctx = TurnContext::new(Arc::clone(&shared.identity), Arc::clone(channel))
-            .with_history(history);
+            .with_history(history)
+            .with_tasks(tasks);
+        let task = match AgentMessage::from_content(&env.content) {
+            Some(AgentMessage::Task(task)) => Some(task),
+            _ => None,
+        };
+        ctx.task = task.clone();
         let reply = shared
             .stack
             .run(&mut ctx, &env, &shared.router)
             .instrument(tracing::info_span!("handle"))
             .await;
+        // A task always gets a status back: the handler's result becomes its output.
+        let reply = match &task {
+            Some(task) => Ok(Reply::Message(
+                AgentMessage::TaskStatus(task_status(task, reply)).to_content(),
+            )),
+            None => reply,
+        };
         let outcome = match reply {
             Ok(Reply::None) => Outcome::NoReply,
             Ok(Reply::Message(content)) => {
-                let out = Outgoing::reply_to(&env, content);
+                let mut out = Outgoing::reply_to(&env, content);
+                if task.is_some() {
+                    out = out.with_mentions(vec![env.sender.id.clone()]);
+                }
                 match channel
                     .send(out.clone())
                     .instrument(tracing::info_span!("send"))
@@ -435,6 +489,23 @@ async fn process(
     }
     .instrument(span)
     .await;
+}
+
+/// Turn a task handler's result into the status sent back to the requester.
+fn task_status(task: &agent_core::TaskRequest, reply: agent_core::Result<Reply>) -> TaskStatus {
+    match reply {
+        Ok(Reply::Message(content)) => {
+            let output = content
+                .payload
+                .unwrap_or_else(|| serde_json::json!({ "text": content.text }));
+            TaskStatus::completed(&task.task_id, output)
+        }
+        Ok(Reply::None) => TaskStatus::completed(&task.task_id, serde_json::Value::Null),
+        Err(e) => {
+            tracing::warn!(task_id = %task.task_id, error = %e, "task failed");
+            TaskStatus::failed(&task.task_id, e.to_string())
+        }
+    }
 }
 
 /// The agent card as served at `/.well-known/agent-card.json`: the agent's own card plus its

@@ -6,6 +6,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 ## [Unreleased]
 
 ### Added
+- M5 agent-to-agent: `agent_core::a2a` (`AgentMessage` task/task_status, `PeerAgent`,
+  `TaskClient`); `Router::task(skill, handler)`; `TurnContext::{task, peers, find_peer,
+  request}`; runtime task broker (statuses delivered to the waiting request only if they come
+  from the peer the task went to). Matrix: registry room (`registry_room`,
+  `create_registry_room`) with cards as owned state events, peers from room state, DMs for
+  tasks, payloads in `io.baseagent.payload`, `io.baseagent.agent` marker on every agent
+  message (agent messages count as bot messages: no agent-to-agent chat loops).
+  Spec: `docs/PROTOCOL.md`. Echo agent serves `echo` as a task.
+- `ChannelAdapter::{publish_card, peers, direct_conversation}` (defaults: no-op / none /
+  unsupported); `Outgoing::mentions`.
+- Warning when an agent deletes an old device that was recently active (likely a second
+  instance on the same account).
+- Dev users `e2e-agent`, `e2e-asker`, `e2e-peer` for the framework's e2e tests.
 - M4 fork tooling: `scripts/new-agent.sh` (renames identity, Matrix user, device name, card and
   README in fork-owned files only; the crate stays `agent`), `docs/FORKING.md`, GitHub Actions
   CI (fmt, clippy with/without features, tests, shellcheck, rename-script check, MSRV 1.96,

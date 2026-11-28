@@ -12,6 +12,7 @@
 pub mod config;
 mod http;
 mod runtime;
+mod tasks;
 
 use std::path::PathBuf;
 use std::sync::Arc;

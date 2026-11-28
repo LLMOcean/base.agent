@@ -16,6 +16,7 @@ use crate::{Command, Envelope, Handler, Reply, Result, TurnContext};
 pub struct Router {
     prefixes: Vec<String>,
     commands: HashMap<String, Arc<dyn Handler>>,
+    tasks: HashMap<String, Arc<dyn Handler>>,
     mention: Option<Arc<dyn Handler>>,
     fallback: Option<Arc<dyn Handler>>,
 }
@@ -32,6 +33,7 @@ impl Router {
         Self {
             prefixes: vec!["!".into(), "/".into()],
             commands: HashMap::new(),
+            tasks: HashMap::new(),
             mention: None,
             fallback: None,
         }
@@ -51,6 +53,20 @@ impl Router {
     pub fn command(&mut self, name: &str, handler: impl Handler + 'static) -> &mut Self {
         self.commands.insert(name.to_lowercase(), Arc::new(handler));
         self
+    }
+
+    /// Handler for tasks from other agents asking for `skill` (an ID from the agent card).
+    /// The handler reads [`TurnContext::task`]; its reply becomes the task's output.
+    pub fn task(&mut self, skill: &str, handler: impl Handler + 'static) -> &mut Self {
+        self.tasks.insert(skill.to_owned(), Arc::new(handler));
+        self
+    }
+
+    /// Skills with a task handler, sorted.
+    pub fn task_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.tasks.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
     }
 
     /// Handler for direct messages and messages mentioning the agent.
@@ -101,6 +117,14 @@ impl Router {
 #[async_trait]
 impl Handler for Router {
     async fn handle(&self, ctx: &mut TurnContext, msg: &Envelope) -> Result<Reply> {
+        // Tasks only go to task routes, never to chat handlers.
+        if let Some(task) = &ctx.task {
+            let skill = task.skill.clone();
+            return match self.tasks.get(&skill).cloned() {
+                Some(h) => h.handle(ctx, msg).await,
+                None => Err(crate::Error::handler(format!("unknown skill `{skill}`"))),
+            };
+        }
         if let Some(cmd) = self.parse_command(&msg.content.text) {
             let handler = self.commands.get(&cmd.name).cloned();
             ctx.command = Some(cmd);
@@ -219,6 +243,29 @@ mod tests {
         assert_eq!(route(&r, m).await, Reply::text("mention:"));
         let other = msg("hi").with_mentions(vec!["@carol:example.org".into()]);
         assert_eq!(route(&r, other).await, Reply::text("fallback:"));
+    }
+
+    #[tokio::test]
+    async fn tasks_route_by_skill_and_never_reach_chat_handlers() {
+        let mut r = router();
+        r.task("reverse", Tag("reverse"));
+        let mut c = ctx();
+        c.task = Some(crate::TaskRequest {
+            task_id: "t".into(),
+            skill: "reverse".into(),
+            input: serde_json::Value::Null,
+        });
+        let m = msg("!echo looks like a command").direct(true);
+        assert_eq!(r.handle(&mut c, &m).await.unwrap(), Reply::text("reverse:"));
+
+        let mut c = ctx();
+        c.task = Some(crate::TaskRequest {
+            task_id: "t".into(),
+            skill: "nope".into(),
+            input: serde_json::Value::Null,
+        });
+        let err = r.handle(&mut c, &m).await.unwrap_err();
+        assert!(err.to_string().contains("unknown skill `nope`"));
     }
 
     #[tokio::test]

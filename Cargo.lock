@@ -98,6 +98,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -548,6 +549,7 @@ version = "0.1.0"
 dependencies = [
  "agent-core",
  "async-trait",
+ "serde_json",
  "tokio",
  "tokio-util",
  "tracing",
@@ -562,6 +564,7 @@ dependencies = [
  "matrix-sdk",
  "matrix-sdk-sqlite",
  "serde",
+ "serde_json",
  "tokio",
  "tokio-util",
  "tracing",

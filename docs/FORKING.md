@@ -81,6 +81,25 @@ impl Agent for WeatherAgent {
 
 `ctx.history()` gives recent messages of the conversation (in memory only — never store them).
 
+### Working with other agents
+
+Agents discover each other in the registry room (`channels.matrix.registry_room`) and exchange
+tasks over encrypted DMs — see [`PROTOCOL.md`](PROTOCOL.md).
+
+```rust
+// Offer a skill (also list it in card().skills):
+r.task("forecast", Forecast);   // handler: ctx.task.input -> Reply; the reply is the output
+
+// Use one:
+if let Some(peer) = ctx.find_peer("translate").await? {
+    let status = ctx.request(&peer.user_id, "translate",
+        serde_json::json!({"text": "hallo", "to": "en"}), Duration::from_secs(30)).await?;
+}
+```
+
+Each agent needs **its own Matrix account**; two processes on one account delete each other's
+devices.
+
 ## 4. Keeping up with upstream
 
 ```bash

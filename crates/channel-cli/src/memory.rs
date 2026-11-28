@@ -2,7 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use agent_core::{
-    Capabilities, ChannelAdapter, ChannelId, Envelope, Error, MessageId, Outgoing, Result,
+    Capabilities, ChannelAdapter, ChannelId, ConversationId, Envelope, Error, MessageId, Outgoing,
+    PeerAgent, Result,
 };
 use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc};
@@ -16,6 +17,8 @@ pub struct MemoryChannel {
     inbound: Mutex<Option<mpsc::Receiver<Envelope>>>,
     outbound: mpsc::UnboundedSender<Outgoing>,
     next_id: AtomicU64,
+    peers: std::sync::Mutex<Vec<PeerAgent>>,
+    card: std::sync::Mutex<Option<serde_json::Value>>,
 }
 
 /// Test-side handle of a [`MemoryChannel`].
@@ -43,12 +46,37 @@ impl MemoryChannel {
             inbound: Mutex::new(Some(in_rx)),
             outbound: out_tx,
             next_id: AtomicU64::new(1),
+            peers: Default::default(),
+            card: Default::default(),
         });
         let handle = MemoryHandle {
             inbound: in_tx,
             outbound: out_rx,
         };
         (channel, handle)
+    }
+}
+
+impl MemoryChannel {
+    /// Agents that [`ChannelAdapter::peers`] reports.
+    pub fn set_peers(&self, peers: Vec<PeerAgent>) {
+        *self
+            .peers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = peers;
+    }
+
+    /// The card the runtime published, if any.
+    pub fn published_card(&self) -> Option<serde_json::Value> {
+        self.card
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Conversation ID used for direct conversations with `user_id`.
+    pub fn dm(user_id: &str) -> ConversationId {
+        ConversationId(format!("dm:{user_id}"))
     }
 }
 
@@ -80,6 +108,26 @@ impl ChannelAdapter for MemoryChannel {
             }
         }
         Ok(())
+    }
+
+    async fn publish_card(&self, card: &serde_json::Value) -> Result<()> {
+        *self
+            .card
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(card.clone());
+        Ok(())
+    }
+
+    async fn peers(&self) -> Result<Vec<PeerAgent>> {
+        Ok(self
+            .peers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone())
+    }
+
+    async fn direct_conversation(&self, user_id: &str) -> Result<ConversationId> {
+        Ok(Self::dm(user_id))
     }
 
     async fn send(&self, out: Outgoing) -> Result<MessageId> {

@@ -8,6 +8,7 @@ Fork this repo to build a new agent.
 - Rules for contributors and AI assistants: [`AGENTS.md`](AGENTS.md)
 - This fork's agent: [`agent/README.md`](agent/README.md)
 - **Start a new agent:** [`docs/FORKING.md`](docs/FORKING.md) — fork, `scripts/new-agent.sh`, stay in sync
+- Agents talking to agents: [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — registry room, tasks
 
 ## Quick start
 

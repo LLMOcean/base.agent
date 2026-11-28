@@ -21,6 +21,8 @@ channels:
     invite_allowlist: []              # "@user:server", "*:server" or "*"; empty = reject invites
     cross_signing: true               # sign the agent's device (needs password)
     msgtype: text                     # text | notice
+    registry_room: "#agents:example.org"  # agent discovery (cards as room state); unset = off
+    create_registry_room: false       # create the room if missing (dev convenience)
     sync_timeout_secs: 30
     # Secrets via environment only:
     #   BASE_AGENT__CHANNELS__MATRIX__PASSWORD          (or ..._ACCESS_TOKEN + device_id)

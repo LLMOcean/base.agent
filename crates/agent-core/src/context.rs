@@ -1,8 +1,9 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::{
-    AgentIdentity, Capabilities, ChannelAdapter, Content, Envelope, HistoryEntry, MessageId,
-    Outgoing, Result,
+    AgentIdentity, Capabilities, ChannelAdapter, Content, Envelope, Error, HistoryEntry, MessageId,
+    Outgoing, PeerAgent, Result, TaskClient, TaskRequest, TaskStatus,
 };
 
 /// A parsed command, set by the [`Router`](crate::Router) when a command route matches.
@@ -19,8 +20,11 @@ pub struct TurnContext {
     agent: Arc<AgentIdentity>,
     channel: Arc<dyn ChannelAdapter>,
     history: Vec<HistoryEntry>,
+    tasks: Option<Arc<dyn TaskClient>>,
     /// Command parsed by the router, if a command route matched.
     pub command: Option<Command>,
+    /// The task, if this message is a task from another agent (set by the runtime).
+    pub task: Option<TaskRequest>,
 }
 
 impl TurnContext {
@@ -30,8 +34,46 @@ impl TurnContext {
             agent,
             channel,
             history: Vec::new(),
+            tasks: None,
             command: None,
+            task: None,
         }
+    }
+
+    /// Attach the task client (set by the runtime).
+    #[must_use]
+    pub fn with_tasks(mut self, tasks: Arc<dyn TaskClient>) -> Self {
+        self.tasks = Some(tasks);
+        self
+    }
+
+    /// Agents discoverable on the channel this message arrived on.
+    pub async fn peers(&self) -> Result<Vec<PeerAgent>> {
+        self.channel.peers().await
+    }
+
+    /// The first discoverable agent offering `skill`.
+    pub async fn find_peer(&self, skill: &str) -> Result<Option<PeerAgent>> {
+        Ok(self.peers().await?.into_iter().find(|p| p.has_skill(skill)))
+    }
+
+    /// Ask `peer` (a user ID on this channel) to run `skill` with `input`; waits for the result.
+    /// A failed task is returned as a [`TaskStatus`] with `state: Failed`, not as an error;
+    /// errors mean the task could not be delivered or timed out.
+    pub async fn request(
+        &self,
+        peer: &str,
+        skill: &str,
+        input: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<TaskStatus> {
+        let tasks = self
+            .tasks
+            .as_ref()
+            .ok_or_else(|| Error::handler("tasks are not available in this context"))?;
+        tasks
+            .request(&self.channel.id(), peer, skill, input, timeout)
+            .await
     }
 
     /// Attach the conversation's recent history (set by the runtime).

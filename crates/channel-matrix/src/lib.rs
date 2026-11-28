@@ -21,13 +21,15 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use agent_core::{
-    Capabilities, ChannelAdapter, ChannelId, ConversationId, Envelope, Error, MessageId, Outgoing,
-    Result,
+    AgentCard, Capabilities, ChannelAdapter, ChannelId, ConversationId, Envelope, Error, MessageId,
+    Outgoing, PeerAgent, Result,
 };
 use async_trait::async_trait;
 use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::config::{StoreConfig, SyncSettings};
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
+use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
+use matrix_sdk::event_handler::RawEvent;
 use matrix_sdk::ruma::api::client::keys::get_keys;
 use matrix_sdk::ruma::api::client::uiaa;
 use matrix_sdk::ruma::events::room::encrypted::OriginalSyncRoomEncryptedEvent;
@@ -35,7 +37,11 @@ use matrix_sdk::ruma::events::room::member::{MembershipState, StrippedRoomMember
 use matrix_sdk::ruma::events::room::message::{
     OriginalSyncRoomMessageEvent, ReplacementMetadata, RoomMessageEventContent,
 };
-use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, RoomId, UserId};
+use matrix_sdk::ruma::events::{Mentions, StateEventType};
+use matrix_sdk::ruma::serde::Raw;
+use matrix_sdk::ruma::{
+    EventId, MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedUserId, RoomId, RoomOrAliasId, UserId,
+};
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::{Client, Room, SessionMeta, SessionTokens};
 use matrix_sdk_sqlite::SqliteCryptoStore;
@@ -44,6 +50,13 @@ use tokio_util::sync::CancellationToken;
 
 /// Channel ID of the Matrix adapter.
 pub const MATRIX_CHANNEL: &str = "matrix";
+
+/// Content field carrying structured agent-to-agent payloads.
+pub const PAYLOAD_KEY: &str = "io.baseagent.payload";
+/// Content field marking messages sent by a base-agent agent (loop protection).
+pub const AGENT_MARKER: &str = "io.baseagent.agent";
+/// State event type of agent cards in the registry room; the state key is the agent's user ID.
+pub const CARD_EVENT: &str = "io.baseagent.agent.card";
 
 /// File in `store_path` holding the device ID that belongs to the crypto store (not secret).
 const DEVICE_FILE: &str = "device_id";
@@ -58,6 +71,10 @@ pub struct MatrixChannel {
     client: OnceLock<Client>,
     /// True while syncing works (after the initial sync, until a sync fails).
     synced: AtomicBool,
+    /// The registry room, once joined.
+    registry: OnceLock<OwnedRoomId>,
+    /// Serializes DM creation so concurrent tasks to one peer share a room.
+    dm_lock: tokio::sync::Mutex<()>,
 }
 
 impl MatrixChannel {
@@ -85,6 +102,8 @@ impl MatrixChannel {
             config: Arc::new(config),
             client: OnceLock::new(),
             synced: AtomicBool::new(false),
+            registry: OnceLock::new(),
+            dm_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -229,6 +248,33 @@ impl MatrixChannel {
         Ok(Some(client))
     }
 
+    /// Join the registry room (create it first if allowed and missing).
+    async fn join_registry(&self, client: &Client, alias: &str) -> Result<Room> {
+        if let Some(id) = self.registry.get()
+            && let Some(room) = client.get_room(id)
+        {
+            return Ok(room);
+        }
+        let target = RoomOrAliasId::parse(alias).map_err(err)?;
+        let room = match client.join_room_by_id_or_alias(&target, &[]).await {
+            Ok(room) => room,
+            Err(e) if self.config.create_registry_room && target.is_room_alias_id() => {
+                tracing::info!(alias, error = %e, "registry room not joinable; creating it");
+                match create_registry(client, alias).await {
+                    Ok(room) => room,
+                    // Another agent created it first: join that one.
+                    Err(_) => client
+                        .join_room_by_id_or_alias(&target, &[])
+                        .await
+                        .map_err(err)?,
+                }
+            }
+            Err(e) => return Err(err(format!("joining registry room {alias}: {e}"))),
+        };
+        let _ = self.registry.set(room.room_id().to_owned());
+        Ok(room)
+    }
+
     /// Keep a stale store for inspection instead of deleting key material.
     fn move_stale_store(&self) -> Result<()> {
         let path = &self.config.store_path;
@@ -258,8 +304,21 @@ impl MatrixChannel {
         let old: Vec<_> = devices
             .into_iter()
             .filter(|d| d.device_id != own && d.display_name.as_deref() == Some(&cfg.device_name))
-            .map(|d| d.device_id)
             .collect();
+        // A recently active "old" device usually means a second process on this account.
+        let now = MilliSecondsSinceUnixEpoch::now().get();
+        for d in &old {
+            if let Some(seen) = d.last_seen_ts
+                && now.saturating_sub(seen.get()) < matrix_sdk::ruma::UInt::from(600_000_u32)
+            {
+                tracing::warn!(
+                    device = %d.device_id,
+                    "deleting a device that was active in the last 10 minutes: is another \
+                     instance running on this account? Each agent process needs its own account"
+                );
+            }
+        }
+        let old: Vec<_> = old.into_iter().map(|d| d.device_id).collect();
         if old.is_empty() {
             return;
         }
@@ -320,6 +379,36 @@ fn password_auth(user: &UserId, password: &str, session: Option<String>) -> uiaa
     );
     auth.session = session;
     uiaa::AuthData::Password(auth)
+}
+
+/// Raw shape of a card state event.
+#[derive(serde::Deserialize)]
+struct CardEvent {
+    state_key: String,
+    sender: String,
+    #[serde(default)]
+    content: serde_json::Value,
+}
+
+/// Create the registry room: joinable by alias, anyone joined may publish their own card.
+async fn create_registry(client: &Client, alias: &str) -> Result<Room> {
+    use matrix_sdk::ruma::api::client::room::create_room::v3::{Request, RoomPreset};
+    let localpart = alias
+        .strip_prefix('#')
+        .and_then(|a| a.split(':').next())
+        .ok_or_else(|| err(format!("registry_room {alias} is not an alias")))?;
+    let mut request = Request::new();
+    request.room_alias_name = Some(localpart.to_owned());
+    request.name = Some("Agent registry".into());
+    request.topic =
+        Some("base-agent discovery: agents publish io.baseagent.agent.card state".into());
+    request.preset = Some(RoomPreset::PublicChat);
+    let power_levels = serde_json::json!({ "events": { CARD_EVENT: 0 } });
+    request.power_level_content_override =
+        Some(Raw::from_json_string(power_levels.to_string()).map_err(err)?);
+    let room = client.create_room(request).await.map_err(err)?;
+    tracing::info!(alias, room = %room.room_id(), "created registry room");
+    Ok(room)
 }
 
 /// Errors that retrying can't fix: the session was revoked.
@@ -465,24 +554,27 @@ impl ChannelAdapter for MatrixChannel {
         self.synced.store(true, Ordering::Release);
 
         let msg_tx = tx.clone();
-        client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room| {
-            let tx = msg_tx.clone();
-            async move {
-                if ev.sender == room.own_user_id() {
-                    return;
+        client.add_event_handler(
+            move |ev: OriginalSyncRoomMessageEvent, room: Room, raw: RawEvent| {
+                let tx = msg_tx.clone();
+                async move {
+                    if ev.sender == room.own_user_id() {
+                        return;
+                    }
+                    if ev.origin_server_ts < started {
+                        tracing::debug!(event = %ev.event_id, "skipping message from before start");
+                        return;
+                    }
+                    let extras = convert::Extras::from_raw(&raw);
+                    let Some(env) = convert::envelope(&ev, extras, &room).await else {
+                        return;
+                    };
+                    if tx.send(env).await.is_err() {
+                        tracing::debug!("runtime gone; dropping matrix message");
+                    }
                 }
-                if ev.origin_server_ts < started {
-                    tracing::debug!(event = %ev.event_id, "skipping message from before start");
-                    return;
-                }
-                let Some(env) = convert::envelope(&ev, &room).await else {
-                    return;
-                };
-                if tx.send(env).await.is_err() {
-                    tracing::debug!("runtime gone; dropping matrix message");
-                }
-            }
-        });
+            },
+        );
         client.add_event_handler(
             |ev: OriginalSyncRoomEncryptedEvent, room: Room| async move {
                 // Only reached when decryption failed (decrypted events arrive as messages).
@@ -530,7 +622,16 @@ impl ChannelAdapter for MatrixChannel {
         let direct = convert::is_direct(&room).await;
         let mut content = self.content_for(&out);
         content.relates_to = convert::relation_for(&out, direct)?;
-        let response = room.send(content).await.map_err(err)?;
+        if !out.mentions.is_empty() {
+            let users = out
+                .mentions
+                .iter()
+                .map(|u| UserId::parse(u).map_err(err))
+                .collect::<Result<Vec<_>>>()?;
+            content.mentions = Some(Mentions::with_user_ids(users));
+        }
+        let json = convert::content_json(&content, out.content.payload.as_ref())?;
+        let response = room.send_raw("m.room.message", json).await.map_err(err)?;
         Ok(MessageId(response.response.event_id.to_string()))
     }
 
@@ -540,8 +641,106 @@ impl ChannelAdapter for MatrixChannel {
         let content = self
             .content_for(&out)
             .make_replacement(ReplacementMetadata::new(event_id, None));
-        room.send(content).await.map_err(err)?;
+        let json = convert::content_json(&content, None)?;
+        room.send_raw("m.room.message", json).await.map_err(err)?;
         Ok(())
+    }
+
+    async fn publish_card(&self, card: &serde_json::Value) -> Result<()> {
+        let Some(alias) = self.config.registry_room.clone() else {
+            return Ok(());
+        };
+        let client = self.client()?;
+        let room = self.join_registry(client, &alias).await?;
+        let own = client
+            .user_id()
+            .ok_or_else(|| err("not logged in"))?
+            .to_string();
+        let mut card = card.clone();
+        if let Some(obj) = card.as_object_mut() {
+            obj.insert("user_id".into(), own.clone().into());
+        }
+        room.send_state_event_raw(CARD_EVENT, &own, card)
+            .await
+            .map_err(err)?;
+        tracing::info!(room = %room.room_id(), "agent card published");
+        Ok(())
+    }
+
+    async fn peers(&self) -> Result<Vec<PeerAgent>> {
+        let Some(room_id) = self.registry.get() else {
+            return Ok(Vec::new());
+        };
+        let client = self.client()?;
+        let Some(room) = client.get_room(room_id) else {
+            return Ok(Vec::new());
+        };
+        let own = room.own_user_id().to_owned();
+        let events = room
+            .get_state_events(StateEventType::from(CARD_EVENT))
+            .await
+            .map_err(err)?;
+        let mut peers = Vec::new();
+        for raw in events {
+            let RawAnySyncOrStrippedState::Sync(raw) = raw else {
+                continue;
+            };
+            let Ok(event) = raw.deserialize_as_unchecked::<CardEvent>() else {
+                continue;
+            };
+            // The state key is the owner (Matrix only lets users set `@user` keys of their own).
+            if event.state_key != event.sender || event.sender == own {
+                continue;
+            }
+            let Ok(user) = UserId::parse(&event.sender) else {
+                continue;
+            };
+            let joined = matches!(
+                room.get_member_no_sync(&user).await,
+                Ok(Some(m)) if *m.membership() == MembershipState::Join
+            );
+            let Ok(card) = serde_json::from_value::<AgentCard>(event.content) else {
+                continue; // empty content = card withdrawn
+            };
+            if joined {
+                peers.push(PeerAgent {
+                    channel: MATRIX_CHANNEL.into(),
+                    user_id: event.sender,
+                    card,
+                });
+            }
+        }
+        Ok(peers)
+    }
+
+    async fn direct_conversation(&self, user_id: &str) -> Result<ConversationId> {
+        let client = self.client()?;
+        let user = UserId::parse(user_id).map_err(err)?;
+        let _guard = self.dm_lock.lock().await;
+        if let Some(room) = client
+            .get_dm_rooms(&user)
+            .find(|r| r.state() == matrix_sdk::RoomState::Joined)
+        {
+            return Ok(room.room_id().to_string().into());
+        }
+        let room = client.create_dm(&user).await.map_err(err)?;
+        tracing::info!(room = %room.room_id(), peer = %user, "created DM with peer agent");
+        // Encrypted messages only reach members whose devices we know: wait for the join.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Ok(Some(m)) = room.get_member(&user).await
+                && *m.membership() == MembershipState::Join
+            {
+                break;
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err(err(format!(
+                    "{user} did not join the DM (invite_allowlist?)"
+                )));
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        Ok(room.room_id().to_string().into())
     }
 
     async fn typing(&self, conversation: &ConversationId, on: bool) -> Result<()> {

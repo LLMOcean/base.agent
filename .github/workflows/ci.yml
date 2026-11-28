@@ -69,8 +69,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: start Synapse + Element
         run: ./deploy/dev.sh up
-      - name: encrypted DM, restart, store wipe, no plaintext on disk
-        run: cargo test -p agent-runtime --test matrix_e2e encrypted_dm -- --ignored --nocapture
+      - name: encrypted DM, restart, store wipe, no plaintext; two agents exchange a task
+        run: cargo test -p agent-runtime --test matrix_e2e -- --ignored --skip running_agent --nocapture
       - name: Synapse logs on failure
         if: failure()
         run: docker compose -f deploy/docker-compose.yml logs synapse | tail -200

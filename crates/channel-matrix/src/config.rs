@@ -47,6 +47,12 @@ pub struct MatrixConfig {
     pub cross_signing: bool,
     /// `text` or `notice`.
     pub msgtype: MsgType,
+    /// Room where agents publish their cards and discover each other: an alias
+    /// (`#agents:example.org`) or room ID. Unset: no discovery.
+    pub registry_room: Option<String>,
+    /// Create the registry room if the alias doesn't exist yet (handy in dev; in production
+    /// create it once by hand and leave this off).
+    pub create_registry_room: bool,
     /// Long-poll timeout for `/sync`.
     pub sync_timeout_secs: u64,
 }
@@ -66,6 +72,8 @@ impl Default for MatrixConfig {
             invite_allowlist: Vec::new(),
             cross_signing: true,
             msgtype: MsgType::Text,
+            registry_room: None,
+            create_registry_room: false,
             sync_timeout_secs: 30,
         }
     }

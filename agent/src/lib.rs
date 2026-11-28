@@ -5,7 +5,7 @@ mod handlers;
 use agent_core::prelude::*;
 use serde::Deserialize;
 
-use handlers::{Echo, Help};
+use handlers::{Echo, EchoTask, Help};
 
 /// Agent-specific config: the `agent:` section of `config/agent.yaml`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -34,9 +34,13 @@ impl Agent for EchoAgent {
             description: "Echoes messages back. The base-agent example.".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             skills: vec![
-                Skill::new("echo", "Echo", "Repeats your message.")
-                    .example("!echo hello")
-                    .example("hello (in a DM or when mentioned)"),
+                Skill::new(
+                    "echo",
+                    "Echo",
+                    "Repeats your message. As a task: {\"text\": \"...\"}.",
+                )
+                .example("!echo hello")
+                .example("hello (in a DM or when mentioned)"),
                 Skill::new("help", "Help", "Lists what this agent can do.").example("!help"),
             ],
         }
@@ -46,6 +50,7 @@ impl Agent for EchoAgent {
         let echo = Echo::new(self.config.prefix.clone());
         r.command("help", Help::new(self.card()))
             .command("echo", echo.clone())
-            .mention(echo);
+            .mention(echo)
+            .task("echo", EchoTask::new(self.config.prefix.clone()));
     }
 }
