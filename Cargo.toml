@@ -4,7 +4,7 @@ members = ["crates/*", "agent", "examples/*"]
 default-members = ["agent"]
 
 [workspace.package]
-version = "2.2.0"
+version = "2.4.0"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
