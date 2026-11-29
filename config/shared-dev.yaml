@@ -1,0 +1,28 @@
+# Echo agent on the shared dev Matrix server (elements.greenference.com).
+# No secrets in this file. Run with:
+#
+#   export BASE_AGENT__CHANNELS__MATRIX__PASSWORD='<test-agent password>'
+#   export BASE_AGENT__CHANNELS__MATRIX__STORE_PASSPHRASE='<long random string, keep it>'
+#   cargo run -p agent -- --config config/shared-dev.yaml
+
+identity:
+  id: test-agent
+  name: Test Agent
+
+channels:
+  cli:
+    enabled: false
+  matrix:
+    enabled: true
+    homeserver: https://elements.greenference.com
+    user: "@test-agent:elements.greenference.com"
+    device_name: test-agent
+    store_path: data/shared-dev/matrix     # encryption keys + device id (no messages)
+    invite_allowlist: ["*:elements.greenference.com"]   # anyone on this server may invite
+
+http:
+  enabled: true
+  bind: 127.0.0.1:8092                     # /readyz, /metrics (8090 is the local dev container)
+
+agent:
+  prefix: ""
