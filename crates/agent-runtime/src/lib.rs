@@ -52,9 +52,25 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
     let cfg: Config<A::Config> = config::load(&args.config)?;
     // Flushes pending trace spans when dropped at the end of `run`.
     let _telemetry = agent_telemetry::init(&cfg.telemetry, DEFAULT_LOG_FILTER, &cfg.identity.id)?;
-    if let Some((path, count)) = &env_file {
-        // Names and values stay out of the log: they are usually secrets.
-        tracing::info!(file = %path.display(), variables = count, "loaded environment file (already-set variables kept)");
+    if let Some(env) = &env_file {
+        // Values never go into the log (they are usually secrets); names are fine.
+        tracing::info!(file = %env.path.display(), variables = env.loaded, "loaded environment file");
+        if !env.altered.is_empty() {
+            tracing::warn!(
+                file = %env.path.display(),
+                variables = ?env.altered,
+                "these unquoted values contain quotes, `$` or `\\`, which .env syntax changes; \
+                 wrap each value in double quotes (or single quotes if it contains `$` or `\\`)"
+            );
+        }
+        if !env.shadowed.is_empty() {
+            tracing::warn!(
+                file = %env.path.display(),
+                variables = ?env.shadowed,
+                "already set in the environment, so the value in the file is IGNORED \
+                 (unset them to use the file)"
+            );
+        }
     }
     let settings = cfg.settings();
     let identity: AgentIdentity = cfg.identity.into();
@@ -72,7 +88,33 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
 /// Load `.env` (or the file in `BASE_AGENT_ENV_FILE`) into the process environment.
 /// Variables that are already set win, so real environment variables, CI secrets and container
 /// env always override the file. A missing `.env` is fine; a missing explicit file is an error.
-fn load_env_file() -> anyhow::Result<Option<(PathBuf, usize)>> {
+/// Result of loading an environment file.
+struct EnvFile {
+    path: PathBuf,
+    /// Variables taken from the file.
+    loaded: usize,
+    /// Names of variables in the file that were already set in the environment (file ignored).
+    shadowed: Vec<String>,
+    /// Names of unquoted values that `.env` syntax changed (inner quotes, `$`, `\` are
+    /// interpreted): almost always an accident with passwords.
+    altered: Vec<String>,
+}
+
+/// Unquoted raw values from the file, by key (to detect values `.env` syntax would change).
+fn raw_unquoted_values(text: &str) -> std::collections::HashMap<String, String> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            let (key, value) = line.split_once('=')?;
+            let value = value.trim();
+            let quoted = value.starts_with('\'') || value.starts_with('"');
+            (!line.starts_with('#') && !quoted).then(|| (key.trim().to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+fn load_env_file() -> anyhow::Result<Option<EnvFile>> {
     let explicit = std::env::var_os("BASE_AGENT_ENV_FILE").map(PathBuf::from);
     let path = explicit.clone().unwrap_or_else(|| PathBuf::from(".env"));
     if !path.exists() {
@@ -82,20 +124,38 @@ fn load_env_file() -> anyhow::Result<Option<(PathBuf, usize)>> {
         return Ok(None);
     }
     // Validate first. Errors name the position only: a malformed line is often a secret.
+    let raw = raw_unquoted_values(&std::fs::read_to_string(&path).unwrap_or_default());
     let mut count = 0;
+    let mut shadowed = Vec::new();
+    let mut altered = Vec::new();
     let entries = dotenvy::from_path_iter(&path)
         .map_err(|_| anyhow::anyhow!("cannot read {}", path.display()))?;
     for entry in entries {
-        if entry.is_err() {
+        let Ok((key, value)) = entry else {
             anyhow::bail!(
                 "{}: invalid line after {count} valid entries (expected KEY=value; quote values with spaces)",
                 path.display()
             );
+        };
+        if raw.get(&key).is_some_and(|r| {
+            // Inline comments (" #…") are expected to be dropped; anything else is a surprise.
+            let r = r.split(" #").next().unwrap_or(r).trim_end();
+            r != value
+        }) {
+            altered.push(key.clone());
+        }
+        if std::env::var_os(&key).is_some() {
+            shadowed.push(key);
         }
         count += 1;
     }
     dotenvy::from_path(&path).map_err(|_| anyhow::anyhow!("cannot load {}", path.display()))?;
-    Ok(Some((path, count)))
+    Ok(Some(EnvFile {
+        path,
+        loaded: count - shadowed.len(),
+        shadowed,
+        altered,
+    }))
 }
 
 /// Default log filter when `RUST_LOG` is unset. matrix-sdk logs routine 404s (e.g. missing

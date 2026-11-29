@@ -194,12 +194,16 @@ impl MatrixChannel {
             match std::fs::read_to_string(cfg.store_path.join(DEVICE_FILE)) {
                 Ok(id) => Some(id.trim().to_owned()),
                 Err(_) if cfg.access_token.is_some() => None,
-                Err(e) => {
-                    return Err(err(format!(
-                        "crypto store {} has no {DEVICE_FILE} file ({e}); \
-                         delete the directory to start with a new device",
-                        cfg.store_path.display()
-                    )));
+                Err(_) => {
+                    // The device file is written right after the first successful login, so a
+                    // store without one never got a device or keys (e.g. that login failed):
+                    // nothing to keep. Start over instead of refusing to start.
+                    tracing::warn!(
+                        store = %cfg.store_path.display(),
+                        "crypto store from an unfinished first login (no {DEVICE_FILE}); starting fresh"
+                    );
+                    std::fs::remove_dir_all(&cfg.store_path).map_err(err)?;
+                    None
                 }
             }
         };
