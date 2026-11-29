@@ -5,6 +5,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-29
+
+### Added
+- `LICENSE` (MIT); all crates declare `license = "MIT"` (was the placeholder `MIT OR Apache-2.0`).
+
 ## [1.0.0] - 2026-11-29
 
 First release: the base-agent template (milestones M0–M8).

@@ -116,3 +116,7 @@ then runs the agent on all channels.
 | `deploy/` | upstream | Dockerfile; dev stack: Synapse, Element, Jaeger, `dev.sh` |
 | `agent/` | **fork** | Your agent |
 | `config/agent.yaml` | **fork** | Your agent's config |
+
+## License
+
+MIT, see [LICENSE](LICENSE).
