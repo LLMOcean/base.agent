@@ -70,7 +70,7 @@ esc() {
 apply_template() {
   local t="templates/$1"
   [[ -d $t/agent && -f $t/config.yaml ]] ||
-    die "unknown template '$1' (available: $(ls templates | tr '\n' ' '))"
+    die "unknown template '$1' (available: $(for d in templates/*/; do basename "$d"; done | tr '\n' ' '))"
   rm -rf agent
   cp -r "$t/agent" agent
   mkdir -p agent/assets # runtime files (prompts, knowledge); the Docker image copies it
