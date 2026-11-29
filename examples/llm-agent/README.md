@@ -32,7 +32,7 @@ DM `@llm-agent:localhost` in Element (http://localhost:8088, alice / alice-dev-p
 
 | Key | Default | |
 |---|---|---|
-| `provider` | `anthropic` | `openai` for OpenAI-compatible servers |
+| `provider` | `anthropic` | `bedrock` / `vertex` for Claude in AWS / Google Cloud, `openai` for OpenAI-compatible servers |
 | `model` | `claude-opus-5-5` | required for `openai` |
 | `effort` | `medium` | `low` … `max`; set explicitly |
 | `max_tokens` | `64000` | streaming allows large values |
@@ -70,4 +70,5 @@ cargo test -p llm-agent --test matrix_e2e -- --ignored               # + real Ma
 ANTHROPIC_API_KEY=... cargo test -p llm-agent --test live_claude -- --ignored   # real Claude
 OPENAI_BASE_URL=http://localhost:11434/v1 LLM_MODEL=qwen3 \
   cargo test -p llm-agent --test live_openai -- --ignored                     # real local model
+cargo test -p llm-agent --test live_cloud -- --ignored    # Claude on Bedrock / Vertex (see the file)
 ```

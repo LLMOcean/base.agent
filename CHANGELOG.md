@@ -63,6 +63,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
   mock model (CI) or the live model (`EVAL_LIVE=1`) — checks on tool calls, answer text, model
   calls, and an LLM judge; `eval::run_dir`. The `--llm` template and `examples/llm-agent` ship
   scenarios.
+- Claude on Amazon Bedrock and Google Cloud Vertex AI (`llm.provider: bedrock | vertex`,
+  `agent_llm::cloud`): Bedrock's Messages endpoint (`bedrock-mantle`) with a Bedrock API key or
+  SigV4 (signed with aws-lc-rs, no AWS SDK) and automatic `anthropic.` model prefix; Vertex
+  `streamRawPredict` (global, multi-region or regional endpoints) with tokens from
+  `GOOGLE_OAUTH_ACCESS_TOKEN`, `gcloud auth application-default print-access-token` or the
+  metadata server. Server-side fallbacks are only sent to the Claude API. Provider names in
+  metrics/traces: `anthropic`, `aws.bedrock`, `gcp.vertex_ai`. `llm.eager_input_streaming`
+  (default on).
 - `agent_runtime::run_built`: run an already-built agent (tests, evals).
 - `docs/LLM.md`: building LLM agents (config, tools, knowledge, workflows, safety,
   multi-agent, evals, metrics).

@@ -28,6 +28,17 @@ stream by editing one message where the channel supports edits. `ANTHROPIC_API_K
 Local model: `provider: openai`, `base_url: http://localhost:11434/v1`, `model: qwen3` (any
 model with tool calling).
 
+Claude in your cloud account:
+
+| `provider` | Settings | Credentials |
+|---|---|---|
+| `bedrock` | `bedrock.region` (or `AWS_REGION`); model IDs get the `anthropic.` prefix | `AWS_BEARER_TOKEN_BEDROCK`, or `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (/ `AWS_SESSION_TOKEN`) — SigV4 |
+| `vertex` | `vertex.project` (or `GOOGLE_CLOUD_PROJECT`), `vertex.region` (default `global`) | `gcloud auth application-default login`, the GCP metadata server (GKE, Cloud Run, GCE), or `GOOGLE_OAUTH_ACCESS_TOKEN` |
+
+Server-side refusal fallbacks exist only on the Claude API; on Bedrock and Vertex a refusal ends
+the turn with a short "can't help" reply. Older Bedrock deployments may reject
+`eager_input_streaming` on tools: set `llm.eager_input_streaming: false` there.
+
 ## 2. Commands and skills from prompts
 
 ```yaml

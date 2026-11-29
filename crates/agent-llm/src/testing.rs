@@ -267,6 +267,12 @@ impl MockServer {
         Self::start("/v1/chat/completions", "/v1", script).await
     }
 
+    /// Mock answering POSTs to `path` (e.g. Claude on Bedrock: `/anthropic/v1/messages`); the
+    /// base URL is the server root.
+    pub async fn at(path: &str, script: Vec<Scripted>) -> Self {
+        Self::start(path, "", script).await
+    }
+
     async fn start(path: &str, base_suffix: &str, script: Vec<Scripted>) -> Self {
         let state = MockState {
             script: Arc::new(Mutex::new(script.into())),

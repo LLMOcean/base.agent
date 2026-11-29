@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use crate::cloud::{BedrockOptions, VertexOptions};
 use crate::metrics::ModelPrice;
 use crate::{AnthropicClient, LlmError, LlmProvider, OpenAiClient};
 
@@ -17,6 +18,10 @@ pub enum ProviderKind {
     /// Claude Messages API (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`).
     #[default]
     Anthropic,
+    /// Claude on Amazon Bedrock (see [`crate::cloud`]).
+    Bedrock,
+    /// Claude on Google Cloud Vertex AI (see [`crate::cloud`]).
+    Vertex,
     /// OpenAI Chat Completions or a compatible server (`OPENAI_API_KEY`, `OPENAI_BASE_URL`):
     /// OpenAI, Ollama (`http://localhost:11434/v1`), vLLM, LM Studio, OpenRouter, ...
     Openai,
@@ -44,7 +49,8 @@ pub struct LlmConfig {
     /// System prompt. `{name}` is replaced with the agent's display name.
     pub system_prompt: String,
     /// Claude server-side refusal fallbacks (`fallbacks: "default"`). Supported on current
-    /// Opus, Sonnet 5.5 and Fable models on the Claude API; turn off for other models.
+    /// Opus, Sonnet 5.5 and Fable models on the Claude API (never sent to Bedrock or Vertex);
+    /// turn off for other models.
     pub fallbacks: bool,
     /// Maximum tool-use round trips per message.
     pub max_tool_rounds: u32,
@@ -56,6 +62,13 @@ pub struct LlmConfig {
     pub read_timeout_secs: u64,
     /// Options for `provider: openai`.
     pub openai: OpenAiOptions,
+    /// Options for `provider: bedrock`.
+    pub bedrock: BedrockOptions,
+    /// Options for `provider: vertex`.
+    pub vertex: VertexOptions,
+    /// Claude: send `eager_input_streaming` on tools (inputs validated locally). Turn off for
+    /// older Bedrock deployments that reject the field.
+    pub eager_input_streaming: bool,
     /// Prices (USD per million tokens) by model, for the `agent_llm_cost_usd` metric. Empty:
     /// no cost metric.
     pub pricing: BTreeMap<String, ModelPrice>,
@@ -104,6 +117,9 @@ impl Default for LlmConfig {
             max_retries: 2,
             read_timeout_secs: 180,
             openai: OpenAiOptions::default(),
+            bedrock: BedrockOptions::default(),
+            vertex: VertexOptions::default(),
+            eager_input_streaming: true,
             pricing: BTreeMap::new(),
         }
     }
@@ -114,6 +130,8 @@ impl LlmConfig {
     pub fn build_provider(&self) -> Result<Arc<dyn LlmProvider>, LlmError> {
         Ok(match self.provider {
             ProviderKind::Anthropic => Arc::new(AnthropicClient::new(self)?),
+            ProviderKind::Bedrock => Arc::new(AnthropicClient::bedrock(self)?),
+            ProviderKind::Vertex => Arc::new(AnthropicClient::vertex(self)?),
             ProviderKind::Openai => Arc::new(OpenAiClient::new(self)?),
         })
     }
