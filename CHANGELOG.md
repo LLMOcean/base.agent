@@ -5,6 +5,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-11-29
+
+Tool packs for LLM agents: web fetch and search, REST APIs as tools, and files & images from
+chat. Additive; no breaking changes.
+
 ### Added
 - Web tools (`agent_llm::web`, `agent.web`): `web_fetch` with SSRF protection (every resolved
   address and redirect checked, connection pinned to the vetted address, host allow/deny globs,

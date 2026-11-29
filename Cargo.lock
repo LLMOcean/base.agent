@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "agent"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-core",
  "agent-runtime",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "agent-context"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-core",
  "moka",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "agent-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "agent-llm"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-core",
  "agent-llm",
@@ -108,14 +108,14 @@ dependencies = [
 
 [[package]]
 name = "agent-mcp"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-llm",
 ]
 
 [[package]]
 name = "agent-runtime"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-context",
  "agent-core",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "agent-telemetry"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "opentelemetry",
@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "channel-cli"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-core",
  "async-trait",
@@ -638,7 +638,7 @@ dependencies = [
 
 [[package]]
 name = "channel-matrix"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-core",
  "async-trait",
@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "channel-mattermost"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-core",
  "async-trait",
@@ -669,7 +669,7 @@ dependencies = [
 
 [[package]]
 name = "channel-nats"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-core",
  "async-nats",
@@ -2200,7 +2200,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "llm-agent"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "agent-core",
  "agent-llm",
