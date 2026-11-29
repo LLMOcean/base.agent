@@ -56,6 +56,9 @@ pub struct LlmAgentConfig<X = NoExtensionConfig> {
     pub chat: bool,
     /// Commands answered by the model: name → prompt template (`{args}`).
     pub commands: BTreeMap<String, String>,
+    /// System events (schedules, webhooks) answered by the model: event name → prompt template
+    /// (`{payload}` = the event's JSON). The answer is posted in the event's conversation.
+    pub events: BTreeMap<String, String>,
     /// Task skills answered by the model. Default: one `chat` skill.
     pub skills: Vec<SkillConfig>,
     pub knowledge: KnowledgeConfig,
@@ -87,6 +90,7 @@ impl<X: Default> Default for LlmAgentConfig<X> {
             instructions: Instructions::default(),
             chat: true,
             commands: BTreeMap::new(),
+            events: BTreeMap::new(),
             skills: Vec::new(),
             knowledge: KnowledgeConfig::default(),
             #[cfg(feature = "mcp")]
@@ -271,6 +275,7 @@ pub struct LlmAgent<E: LlmExtension = NoExtension> {
     chat_enabled: bool,
     chat: LlmHandler,
     commands: Vec<(String, LlmHandler)>,
+    events: Vec<(String, LlmHandler)>,
     skills: Vec<(SkillConfig, LlmHandler)>,
     card: CardConfig,
     identity: AgentIdentity,
@@ -403,6 +408,11 @@ impl<E: LlmExtension> LlmAgent<E> {
             .iter()
             .map(|(name, prompt)| (name.clone(), chat.clone().with_template(prompt.clone())))
             .collect();
+        let events = config
+            .events
+            .iter()
+            .map(|(name, prompt)| (name.clone(), chat.clone().with_template(prompt.clone())))
+            .collect();
         let mut skills: Vec<(SkillConfig, LlmHandler)> = config
             .skills
             .iter()
@@ -429,6 +439,7 @@ impl<E: LlmExtension> LlmAgent<E> {
             chat_enabled: config.chat,
             chat,
             commands,
+            events,
             skills,
             card: config.card,
             identity,
@@ -529,6 +540,9 @@ impl<E: LlmExtension> Agent for LlmAgent<E> {
         }
         for (name, handler) in &self.commands {
             r.command(name, handler.clone());
+        }
+        for (name, handler) in &self.events {
+            r.event(name, handler.clone());
         }
         for (skill, handler) in &self.skills {
             r.task(&skill.id, handler.clone());

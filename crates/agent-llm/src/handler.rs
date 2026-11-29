@@ -157,13 +157,33 @@ impl LlmHandler {
             ),
         }
     }
+
+    /// The prompt for a system event: the template with `{payload}` (the event's JSON), or the
+    /// payload itself without a template.
+    fn render_event(&self, event: &agent_core::EventInfo) -> String {
+        let payload = event.payload.to_string();
+        match &self.template {
+            None => payload,
+            Some(t) => t
+                .replace("{payload}", &payload)
+                .replace("{event}", &event.name),
+        }
+    }
 }
 
 #[async_trait]
 impl Handler for LlmHandler {
     async fn handle(&self, ctx: &mut TurnContext, msg: &Envelope) -> Result<Reply> {
         let ctx: &TurnContext = ctx;
+        let event = msg
+            .event
+            .as_ref()
+            .filter(|_| msg.kind == MessageKind::Event);
         let (input, is_task) = match (&ctx.task, &ctx.command) {
+            _ if event.is_some() => (
+                event.map(|e| self.render_event(e)).unwrap_or_default(),
+                true,
+            ),
             (Some(task), _) => (
                 self.render(
                     task.input["text"].as_str().unwrap_or_default(),
@@ -247,6 +267,17 @@ impl Handler for LlmHandler {
             })
             .collect();
         tools.extend(subs);
+        // Reminders (when the runtime has them on), for chats only.
+        if !is_task
+            && let Some(reminders) = ctx.reminders().cloned()
+            && self.policy.allows("set_reminder", &tool_ctx.roles)
+        {
+            tools.add(reminder_tool(
+                reminders,
+                ctx.conversation_handle(msg),
+                msg.sender.id.clone(),
+            ));
+        }
         let mut request = request;
         request.server_tools = self
             .server_tools
@@ -538,4 +569,40 @@ mod tests {
         let text = build_messages(&history, &msg, "reply")[0].text();
         assert_eq!(text, "root msg\n\nin thread\n\nreply");
     }
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct ReminderArgs {
+    /// When, from now: e.g. "10m", "2h", "1h30m", "3d".
+    #[serde(rename = "in")]
+    delay: String,
+    /// What to remind the user of, in their words.
+    text: String,
+}
+
+/// `set_reminder`: remind the person the model is talking to, in this conversation.
+fn reminder_tool(
+    reminders: Arc<agent_core::Reminders>,
+    handle: agent_core::ConversationHandle,
+    user: String,
+) -> Arc<dyn crate::Tool> {
+    crate::tool(
+        "set_reminder",
+        "Set a reminder for the user in this conversation (kept until the agent restarts).",
+        move |args: ReminderArgs, _ctx| {
+            let (reminders, handle, user) = (Arc::clone(&reminders), handle.clone(), user.clone());
+            async move {
+                let delay = agent_core::notify::parse_delay(&args.delay).ok_or_else(|| {
+                    format!("can't read the time `{}`; use e.g. 10m, 2h", args.delay)
+                })?;
+                reminders.add(handle, &user, delay, args.text).map(|r| {
+                    format!(
+                        "Reminder {} set for {} UTC.",
+                        r.id,
+                        r.due.format("%Y-%m-%d %H:%M")
+                    )
+                })
+            }
+        },
+    )
 }

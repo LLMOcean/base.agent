@@ -150,6 +150,9 @@ pub enum MessageKind {
     Edit,
     /// A reaction to an earlier message (see [`Envelope::reaction`]); used for approvals.
     Reaction,
+    /// A system event, not a chat message: a schedule fired, a webhook arrived (see
+    /// [`Envelope::event`]). Routed by name with [`Router::event`](crate::Router::event).
+    Event,
 }
 
 /// A reaction: `key` (an emoji, or a platform emoji name like `white_check_mark`) on message `to`.
@@ -179,7 +182,19 @@ pub struct Envelope {
     pub direct: bool,
     /// Set for [`MessageKind::Reaction`].
     pub reaction: Option<Reaction>,
+    /// Set for [`MessageKind::Event`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<EventInfo>,
     pub timestamp: DateTime<Utc>,
+}
+
+/// A system event (schedule, webhook).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventInfo {
+    /// The schedule ID or webhook name.
+    pub name: String,
+    /// Event data, e.g. the webhook's JSON body.
+    pub payload: serde_json::Value,
 }
 
 impl Envelope {
@@ -203,6 +218,7 @@ impl Envelope {
             reply_to: None,
             direct: false,
             reaction: None,
+            event: None,
             timestamp: Utc::now(),
         }
     }
@@ -221,6 +237,17 @@ impl Envelope {
         self.reaction = Some(Reaction {
             to: to.into(),
             key: key.into(),
+        });
+        self
+    }
+
+    /// Make this a [`MessageKind::Event`] named `name`.
+    #[must_use]
+    pub fn with_event(mut self, name: impl Into<String>, payload: serde_json::Value) -> Self {
+        self.kind = MessageKind::Event;
+        self.event = Some(EventInfo {
+            name: name.into(),
+            payload,
         });
         self
     }

@@ -5,6 +5,34 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-11-30
+
+Proactive agents: scheduled events, messages outside a turn, and in-memory reminders.
+Additive; reminders are off unless enabled, so existing agents behave the same.
+
+### Added
+- Scheduled events (`schedules:`): cron expression + IANA time zone; each firing sends a
+  `MessageKind::Event` envelope (`Envelope::event`, `EventInfo { name, payload }`,
+  `Envelope::with_event`) through the normal pipeline into the configured conversation. Route
+  them with `Router::event("<id>", handler)`; events never reach chat handlers. Invalid
+  schedules (cron, time zone, unknown channel) stop startup with a clear error.
+- LLM agents: `agent.events.<name>: "<prompt>"` answers an event with the model (`{payload}` =
+  the event's JSON, `{event}` = its name).
+- `agent_core::notify`: `ConversationHandle` sends to a conversation after the turn has ended
+  (outbound guards apply); get one with `TurnContext::conversation_handle(msg)`, or
+  `TurnContext::conversation_on(channel, conversation)` for another channel.
+- Reminders (`reminders:`, **off by default**): `!remind in <time> <text>`,
+  `!reminders [cancel <id>]`, and the LLM `set_reminder` tool (chats only, subject to
+  `tools.roles`). In memory only, bounded per user (`max_per_user`) and in time (`max_hours`).
+  `agent_core::{Reminders, ReminderInfo}`, `notify::parse_delay`.
+- Testing: `TestAgent::reminders()`, `RunningTestAgent::event(name, payload)`;
+  `RunningTestAgent::next_message` is public.
+
+## [2.3.0] - 2026-11-30
+
+Dev playground, `agent dev`, a production Docker deploy kit and a docs site. Additive; no
+breaking changes.
+
 ### Added
 - Dev playground: the `dev` channel (`channels.dev`, loopback only) serves a browser chat at
   http://127.0.0.1:8099 — chat as any user, approve/deny tool calls with buttons, and a turn

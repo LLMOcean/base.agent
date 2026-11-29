@@ -14,7 +14,7 @@ chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync", "macros"] }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
 

@@ -16,6 +16,7 @@ mod error;
 pub mod guard;
 mod handler;
 mod middleware;
+pub mod notify;
 mod router;
 mod types;
 
@@ -28,6 +29,7 @@ pub use context::{Command, PeerClient, TurnContext};
 pub use error::{Error, Result};
 pub use handler::{Handler, Ignore};
 pub use middleware::{Middleware, MiddlewareStack, Next};
+pub use notify::{ConversationHandle, ReminderInfo, Reminders};
 pub use router::Router;
 
 /// Timestamp type used in envelopes (UTC).
@@ -37,7 +39,7 @@ pub use approval::{ApprovalClient, ApprovalDecision, ApprovalHandle, ApprovalWai
 pub use guard::{GuardDecision, OutboundGuard};
 pub use types::{
     AgentIdentity, Attachment, AttachmentKind, ChannelId, Content, ConversationId, Envelope,
-    HistoryEntry, MessageId, MessageKind, Outgoing, Reaction, Reply, Sender, ThreadId,
+    EventInfo, HistoryEntry, MessageId, MessageKind, Outgoing, Reaction, Reply, Sender, ThreadId,
 };
 
 /// Everything an agent implementation usually needs.

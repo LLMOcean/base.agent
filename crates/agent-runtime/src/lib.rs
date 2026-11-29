@@ -16,6 +16,7 @@ mod dev;
 mod guardrails;
 mod http;
 mod runtime;
+mod schedule;
 mod tasks;
 pub mod testing;
 
@@ -28,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use config::{Config, Settings};
 pub use runtime::{run_built, run_with};
+pub use schedule::{RemindersConfig, ScheduleConfig};
 
 /// Command-line arguments shared by every agent binary.
 #[derive(Debug, Clone, Parser)]

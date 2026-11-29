@@ -39,6 +39,12 @@ pub struct Config<A> {
     pub access: AccessConfig,
     #[serde(default)]
     pub guardrails: GuardrailsConfig,
+    /// Scheduled events (see `agent_runtime` docs: schedules).
+    #[serde(default)]
+    pub schedules: Vec<crate::schedule::ScheduleConfig>,
+    /// `!remind` and reminder tools (in memory).
+    #[serde(default)]
+    pub reminders: crate::schedule::RemindersConfig,
     #[serde(default)]
     pub agent: A,
 }
@@ -53,6 +59,8 @@ impl<A> Config<A> {
             http: self.http.clone(),
             access: self.access.clone(),
             guardrails: self.guardrails.clone(),
+            schedules: self.schedules.clone(),
+            reminders: self.reminders.clone(),
         }
     }
 }
@@ -66,6 +74,8 @@ pub struct Settings {
     pub http: HttpConfig,
     pub access: AccessConfig,
     pub guardrails: GuardrailsConfig,
+    pub schedules: Vec<crate::schedule::ScheduleConfig>,
+    pub reminders: crate::schedule::RemindersConfig,
 }
 
 /// `pipeline:` section: built-in inbound filters.

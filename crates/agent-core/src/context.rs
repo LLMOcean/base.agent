@@ -24,6 +24,8 @@ pub struct TurnContext {
     history: Vec<HistoryEntry>,
     tasks: Option<Arc<dyn TaskClient>>,
     approvals: Option<Arc<dyn ApprovalClient>>,
+    channels: Option<Arc<std::collections::HashMap<crate::ChannelId, Arc<dyn ChannelAdapter>>>>,
+    reminders: Option<Arc<crate::Reminders>>,
     /// Messages sent directly by the handler (in order; edits update the entry). The runtime
     /// adds them to the conversation history after the handler returns.
     sent: std::sync::Mutex<Vec<(MessageId, Outgoing)>>,
@@ -45,6 +47,8 @@ impl TurnContext {
             history: Vec::new(),
             tasks: None,
             approvals: None,
+            channels: None,
+            reminders: None,
             sent: std::sync::Mutex::default(),
             guards: Vec::new(),
             roles: Vec::new(),
@@ -83,6 +87,54 @@ impl TurnContext {
     pub fn with_approvals(mut self, approvals: Arc<dyn ApprovalClient>) -> Self {
         self.approvals = Some(approvals);
         self
+    }
+
+    /// Attach the runtime's channels (for [`conversation_on`](Self::conversation_on)).
+    #[must_use]
+    pub fn with_channels(
+        mut self,
+        channels: Arc<std::collections::HashMap<crate::ChannelId, Arc<dyn ChannelAdapter>>>,
+    ) -> Self {
+        self.channels = Some(channels);
+        self
+    }
+
+    /// Attach the reminder store (set by the runtime when reminders are enabled).
+    #[must_use]
+    pub fn with_reminders(mut self, reminders: Arc<crate::Reminders>) -> Self {
+        self.reminders = Some(reminders);
+        self
+    }
+
+    /// Reminders, if enabled (`reminders:` config).
+    pub fn reminders(&self) -> Option<&Arc<crate::Reminders>> {
+        self.reminders.as_ref()
+    }
+
+    /// Send to `msg`'s conversation (and thread) later, e.g. from a reminder.
+    pub fn conversation_handle(&self, msg: &Envelope) -> crate::ConversationHandle {
+        crate::ConversationHandle {
+            channel: Arc::clone(&self.channel),
+            guards: self.guards.clone(),
+            conversation: msg.conversation.clone(),
+            thread: msg.thread.clone(),
+        }
+    }
+
+    /// Send to `conversation` on another channel (`None` if the channel isn't running), e.g.
+    /// to post a webhook summary or a handoff ticket into an operators' room.
+    pub fn conversation_on(
+        &self,
+        channel: &crate::ChannelId,
+        conversation: impl Into<crate::ConversationId>,
+    ) -> Option<crate::ConversationHandle> {
+        let adapter = self.channels.as_ref()?.get(channel)?;
+        Some(crate::ConversationHandle {
+            channel: Arc::clone(adapter),
+            guards: self.guards.clone(),
+            conversation: conversation.into(),
+            thread: None,
+        })
     }
 
     /// A handle to ask for human approval in `msg`'s conversation while this handler waits
