@@ -1,0 +1,21 @@
+# base-agent
+
+> Rust template for messaging agents (Matrix/Element, Mattermost, NATS), with or without an LLM.
+> One process per agent; agents are created by forking this repository. No message persistence.
+
+Instructions for coding assistants: AGENTS.md (repository rules, zones, commands, tasks).
+Skills: .agents/skills/*/SKILL.md (same files in .claude/skills/).
+
+## Docs
+- [Forking and renaming](docs/FORKING.md): create a new agent, stay in sync with upstream
+- [LLM agents](docs/LLM.md): config, tools, knowledge, web/HTTP tools, files, safety, multi-agent, evals, metrics
+- [Agent protocol](docs/PROTOCOL.md): agent cards, tasks, channel bindings
+- [Design](docs/PLAN.md): architecture and milestones
+- [Changelog](CHANGELOG.md): changes and migration notes
+
+## Commands
+- `cargo run -q -p agent -- check --json`: config, unknown keys, secrets, files (offline)
+- `cargo run -q -p agent -- doctor --json`: also logins, model key, MCP servers
+- `cargo run -q -p agent -- schema`: config/agent.schema.json for editors
+- `cargo run -q -p agent -- chat`: chat in the terminal
+- `cargo test -p agent`: tests and eval scenarios (mock model)

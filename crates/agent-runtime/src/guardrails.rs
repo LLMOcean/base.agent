@@ -16,7 +16,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 /// `guardrails:` config section.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct GuardrailsConfig {
     pub max_input_chars: usize,

@@ -32,7 +32,7 @@ use crate::model::ProviderCapabilities;
 use crate::{Tool, ToolContext, tool};
 
 /// `web:` config section.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct WebConfig {
     pub fetch: FetchConfig,
@@ -40,7 +40,7 @@ pub struct WebConfig {
 }
 
 /// `web.fetch` options.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct FetchConfig {
     pub enabled: bool,
@@ -77,7 +77,7 @@ impl Default for FetchConfig {
 }
 
 /// Search backend.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchBackend {
     #[default]
@@ -93,7 +93,7 @@ pub enum SearchBackend {
 }
 
 /// `web.search` options.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct SearchConfig {
     pub backend: SearchBackend,

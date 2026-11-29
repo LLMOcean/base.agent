@@ -1,0 +1,17 @@
+agent:
+  llm:
+    provider: anthropic            # or `openai` (OpenAI-compatible: OpenAI, Ollama, vLLM, ...)
+    model: claude-opus-5-5
+    effort: medium
+  instructions:
+    system: >-
+      You are {name}, an assistant in a team chat. Answer helpfully and concisely. Use your
+      tools when a question needs them; never invent tool results.
+  # commands:                      # !summarize → answered by the model ({args} = arguments)
+  #   summarize: "Summarize the recent conversation in 5 bullets. {args}"
+  # knowledge:                     # documents the model can search
+  #   path: knowledge
+  # mcp:
+  #   servers:
+  #     - name: tickets
+  #       url: https://mcp.example.org/mcp

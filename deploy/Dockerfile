@@ -5,6 +5,7 @@
 #
 # Runtime layout:
 #   /app/config/agent.yaml   config (override with BASE_AGENT__* env vars)
+#   /app/agent/assets        runtime files (prompts, knowledge) from agent/assets
 #   /app/data                crypto store etc. — mount a volume here
 # Endpoints on :8090 when http is enabled (BASE_AGENT__HTTP__ENABLED=true).
 
@@ -30,6 +31,8 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=build /agent /usr/local/bin/agent
 COPY --chown=agent:agent config/agent.yaml /app/config/agent.yaml
+# Runtime files of the agent (prompts, knowledge): paths like agent/assets/... in the config.
+COPY --chown=agent:agent agent/assets /app/agent/assets
 USER agent
 ENV BASE_AGENT_CONFIG=/app/config/agent.yaml \
     BASE_AGENT__CHANNELS__CLI__ENABLED=false \

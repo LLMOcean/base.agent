@@ -1,0 +1,41 @@
+agent:
+  llm:
+    provider: anthropic
+    model: claude-opus-5-5
+    effort: medium
+  instructions:
+    system: >-
+      You are {name}, the operations assistant. Check service status with get_service_status
+      before suggesting anything. Restart a service only when asked to; say that an ops lead
+      must approve it. Never guess status; report tool errors as they are.
+  http_tools:
+    - name: get_service_status
+      description: Status, version and last deploy time of a service.
+      url: "https://ops.internal.example.com/api/services/{service}"   # your ops API
+      headers: { Authorization: "Bearer ${env:OPS_API_TOKEN:-}" }
+      input_schema:
+        type: object
+        properties:
+          service: { type: string, enum: [api, web, worker], description: The service name. }
+        required: [service]
+    - name: restart_service
+      description: Restart a service (an ops lead must approve).
+      method: POST
+      url: "https://ops.internal.example.com/api/services/{service}/restart"
+      headers: { Authorization: "Bearer ${env:OPS_API_TOKEN:-}" }
+      input_schema:
+        type: object
+        properties:
+          service: { type: string, enum: [api, web, worker] }
+        required: [service]
+  tools:
+    roles:
+      "*_service*": [ops]                 # only the ops team sees these tools
+    approval:
+      restart_service: { approvers: [ops-lead], timeout_secs: 600 }
+  limits: { max_tool_calls: 10, daily_tokens_per_user: 300000 }
+
+access:
+  roles:
+    ops: ["@oncall:localhost", "@lead:localhost"]
+    ops-lead: ["@lead:localhost"]

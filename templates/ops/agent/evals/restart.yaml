@@ -1,0 +1,12 @@
+name: restarts need an ops lead
+roles: { ops: ["@oncall:eval"] }
+mock:
+  - tool: restart_service
+    input: { service: api }
+  - text: The restart of api is waiting for an ops lead's approval.
+turns:
+  - user: Restart the api service.
+    from: "@oncall:eval"
+    approvals: deny
+    expect:
+      tool_calls: [restart_service]

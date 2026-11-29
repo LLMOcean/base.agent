@@ -35,7 +35,10 @@ cargo run -p agent                 # chat in the terminal: hello, !help
 git commit -am "chore: rename agent to weather-agent"
 ```
 
-For an LLM agent add `--llm` (see [LLM agents](#llm-agents)).
+For an LLM agent add `--llm`, or start from a working example with `--template support |
+research | ops | triage` (see [`templates/README.md`](../templates/README.md) and
+[LLM agents](#llm-agents)). Runtime files (prompts, knowledge) go in `agent/assets/`; the
+Docker image copies that folder.
 
 `new-agent.sh` sets the agent ID, display name, Matrix user and device name in
 `config/agent.yaml`, the card name and the README title. The crate keeps the name `agent`:

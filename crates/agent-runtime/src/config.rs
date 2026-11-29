@@ -19,7 +19,8 @@ use serde::Deserialize;
 pub const ENV_PREFIX: &str = "BASE_AGENT__";
 
 /// Full configuration file. `A` is the agent's own config (the `agent:` section).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[schemars(bound = "A: schemars::JsonSchema + Default")]
 pub struct Config<A> {
     pub identity: IdentityConfig,
     #[serde(default)]
@@ -68,7 +69,7 @@ pub struct Settings {
 }
 
 /// `pipeline:` section: built-in inbound filters.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct PipelineConfig {
     /// Ignore messages from senders the platform marks as bots.
@@ -96,7 +97,7 @@ impl Default for PipelineConfig {
 }
 
 /// `identity:` section.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct IdentityConfig {
     /// Stable agent ID, e.g. `echo-agent`.
     pub id: String,
@@ -118,7 +119,7 @@ impl From<IdentityConfig> for AgentIdentity {
 }
 
 /// `channels:` section.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct ChannelsConfig {
     #[serde(default)]
     pub cli: CliConfig,
@@ -134,7 +135,7 @@ pub struct ChannelsConfig {
 }
 
 /// `channels.cli:` section.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct CliConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -147,7 +148,7 @@ impl Default for CliConfig {
 }
 
 /// `runtime:` section.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct RuntimeConfig {
     /// Capacity of the inbound queue shared by all channels (backpressure when full).
@@ -160,6 +161,8 @@ pub struct RuntimeConfig {
     pub worker_idle_secs: u64,
     /// Seconds to wait for in-flight work and channels to finish on shutdown.
     pub shutdown_timeout_secs: u64,
+    /// Refuse to start when the config has unknown keys (typos). Off: they are warnings.
+    pub strict_config: bool,
 }
 
 impl Default for RuntimeConfig {
@@ -170,6 +173,7 @@ impl Default for RuntimeConfig {
             max_concurrency: 32,
             worker_idle_secs: 60,
             shutdown_timeout_secs: 10,
+            strict_config: false,
         }
     }
 }

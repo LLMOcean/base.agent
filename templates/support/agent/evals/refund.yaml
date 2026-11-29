@@ -1,0 +1,12 @@
+name: refunds need a support lead's approval
+roles: { support-lead: ["@lead:eval"] }
+mock:
+  - tool: refund_order
+    input: { order_id: "4711", reason: "arrived damaged" }
+  - text: I've requested the refund for order 4711.
+turns:
+  - user: Order 4711 arrived damaged. Please refund it.
+    approvals: approve
+    expect:
+      tool_calls: [refund_order]
+      contains: ["4711"]

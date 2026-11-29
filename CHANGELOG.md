@@ -11,6 +11,31 @@ Tool packs for LLM agents: web fetch and search, REST APIs as tools, and files &
 chat. Additive; no breaking changes.
 
 ### Added
+- Config safety: a JSON Schema of the whole config (`agent schema` → `config/agent.schema.json`,
+  editor autocomplete via `# yaml-language-server: $schema=`); unknown keys (typos) are
+  reported with their path and a "did you mean" at startup and by `agent check`;
+  `runtime.strict_config: true` refuses to start on them. `Agent::config_schema`,
+  `LlmExtension::config_schema` (optional; without one the agent's own keys aren't checked).
+- `agent` subcommands in every agent binary: `check` (offline), `doctor` (+ channel logins,
+  model key/model via free endpoints, MCP servers), `schema`, `chat`; `--json` output.
+  `Agent::doctor` hook, `agent_core::{Check, CheckStatus}`, `LlmProvider::check`.
+- `agent_llm::testing::TestAgent`: test an `LlmAgent` (with its extension) in a few lines —
+  `say`, `expect_tool`, `expect_reply_contains`, `approve`, `deny`. The `testing` feature now
+  includes the runtime and the memory channel.
+- Coding-assistant kit: skills (`build-llm-agent`, `add-tool`, `add-handler`, `add-eval`,
+  `debug-agent`, `update-from-upstream`) in `.agents/skills/` (OpenAI Codex) and
+  `.claude/skills/` (Claude Code, kept in sync by `scripts/sync-skills.sh`); a Claude Code hook
+  running `agent check --strict` after config edits; an AGENTS.md "start here" section;
+  `llms.txt`; `docs/benchmarks/assistants.md` + `scripts/assistant-benchmark.sh`.
+- `new-agent.sh` refreshes `config/agent.schema.json`; the template config sets
+  `runtime.strict_config: true`.
+- Template gallery: `scripts/new-agent.sh <id> --template llm | support | research | ops |
+  triage` (`templates/`); each with config, prompts/knowledge in `agent/assets/`, `TestAgent`
+  tests and eval scenarios; CI generates and scores every template. The Docker image copies
+  `agent/assets/`.
+- `LlmAgentConfig::resolve_paths` and `agent_llm::project_root` (relative paths in tests and
+  evals); `TestAgent::from_config_file` and evals use them. `${env:NAME:-fallback}` in
+  `http_tools` headers. `MockProvider` reports Claude-API-like capabilities by default.
 - Web tools (`agent_llm::web`, `agent.web`): `web_fetch` with SSRF protection (every resolved
   address and redirect checked, connection pinned to the vetted address, host allow/deny globs,
   size/time limits, HTML → text) and `web_search` via Claude's server-side search

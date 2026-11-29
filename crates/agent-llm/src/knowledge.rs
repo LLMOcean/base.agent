@@ -21,7 +21,7 @@ use serde::Deserialize;
 use crate::{Tool, ToolContext, tool};
 
 /// `knowledge:` config section. Off unless `path` is set.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct KnowledgeConfig {
     pub path: Option<PathBuf>,

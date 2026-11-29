@@ -23,8 +23,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agent_core::Recorder;
 use agent_core::prelude::*;
+use agent_core::{Check, Recorder};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -46,8 +46,9 @@ const KNOWLEDGE_HINT: &str = "A knowledge base of documents is available through
 
 /// Config of an [`LlmAgent`] (the `agent:` section). `X` is the extension's own config; its
 /// fields sit next to these.
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(default, bound(deserialize = "X: DeserializeOwned + Default"))]
+#[schemars(bound = "X: schemars::JsonSchema + Default")]
 pub struct LlmAgentConfig<X = NoExtensionConfig> {
     pub llm: LlmConfig,
     pub instructions: Instructions,
@@ -103,9 +104,49 @@ impl<X: Default> Default for LlmAgentConfig<X> {
     }
 }
 
+impl<X> LlmAgentConfig<X> {
+    /// Make relative paths (instructions file, knowledge folder, relative MCP commands)
+    /// absolute against `root`. The agent resolves them against its working directory (the
+    /// project root); tests and evals run elsewhere and call this with the project root.
+    pub fn resolve_paths(&mut self, root: &std::path::Path) {
+        let fix = |p: &mut PathBuf| {
+            if p.is_relative() {
+                *p = root.join(&*p);
+            }
+        };
+        if let Some(f) = &mut self.instructions.file {
+            fix(f);
+        }
+        if let Some(p) = &mut self.knowledge.path {
+            fix(p);
+        }
+        #[cfg(feature = "mcp")]
+        for server in &mut self.mcp.servers {
+            if let Some(cmd) = &mut server.command
+                && cmd.contains('/')
+                && std::path::Path::new(cmd.as_str()).is_relative()
+            {
+                *cmd = root.join(cmd.as_str()).to_string_lossy().into_owned();
+            }
+        }
+    }
+}
+
+/// The project root for a config file: the parent of a `config/` folder, else its folder.
+pub fn project_root(config_file: &std::path::Path) -> PathBuf {
+    let dir = config_file
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
+    match (dir.file_name(), dir.parent()) {
+        (Some(name), Some(parent)) if name == "config" => parent.to_path_buf(),
+        _ => dir,
+    }
+}
+
 /// The system prompt: `file` wins over `system`; neither = `llm.system_prompt`. Placeholders:
 /// `{name}`, `{agent_id}` (stable values only, so the prompt stays cacheable).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct Instructions {
     pub system: Option<String>,
@@ -113,7 +154,7 @@ pub struct Instructions {
 }
 
 /// A task skill answered by the model.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct SkillConfig {
     pub id: String,
@@ -130,7 +171,7 @@ pub struct SkillConfig {
 }
 
 /// Agent card overrides.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct CardConfig {
     pub name: Option<String>,
@@ -155,18 +196,29 @@ pub trait LlmExtension: Sized + Send + Sync + 'static {
     fn outbound_guards(&self) -> Vec<Arc<dyn OutboundGuard>> {
         Vec::new()
     }
+
+    /// JSON Schema of [`Self::Config`] (e.g. `agent_llm::schema::of::<MyConfig>()`), so
+    /// `agent check` validates the extension's keys and editors autocomplete them. `None`: the
+    /// extension's keys aren't checked.
+    fn config_schema() -> Option<serde_json::Value> {
+        None
+    }
 }
 
 /// The default: no extension.
 pub struct NoExtension;
 
 /// Config of [`NoExtension`] (none).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct NoExtensionConfig {}
 
 #[async_trait]
 impl LlmExtension for NoExtension {
     type Config = NoExtensionConfig;
+
+    fn config_schema() -> Option<serde_json::Value> {
+        Some(crate::schema::of::<NoExtensionConfig>())
+    }
 
     async fn init(_: &NoExtensionConfig, _: &mut LlmAgentBuilder) -> Result<Self> {
         Ok(Self)
@@ -392,6 +444,37 @@ impl<E: LlmExtension> LlmAgent<E> {
 impl<E: LlmExtension> Agent for LlmAgent<E> {
     type Config = LlmAgentConfig<E::Config>;
 
+    fn config_schema() -> Option<serde_json::Value> {
+        let mut schema = crate::schema::of::<LlmAgentConfig<NoExtensionConfig>>();
+        match E::config_schema() {
+            Some(ext) => {
+                if let (Some(props), Some(ext_props)) = (
+                    schema["properties"].as_object_mut(),
+                    ext["properties"].as_object(),
+                ) {
+                    props.extend(ext_props.clone());
+                }
+                if let Some(ext_defs) = ext["$defs"].as_object() {
+                    let defs = schema
+                        .as_object_mut()
+                        .map(|o| o.entry("$defs").or_insert_with(|| serde_json::json!({})));
+                    if let Some(serde_json::Value::Object(defs)) = defs {
+                        for (k, v) in ext_defs {
+                            defs.entry(k.clone()).or_insert_with(|| v.clone());
+                        }
+                    }
+                }
+            }
+            // The extension's keys are unknown: don't flag them.
+            None => schema["additionalProperties"] = serde_json::json!(true),
+        }
+        Some(schema)
+    }
+
+    async fn doctor(config: Self::Config, live: bool) -> Vec<Check> {
+        doctor(config, live).await
+    }
+
     async fn init(config: Self::Config, ctx: &InitContext) -> Result<Self> {
         let provider = config
             .llm
@@ -456,4 +539,76 @@ impl<E: LlmExtension> Agent for LlmAgent<E> {
     fn outbound_guards(&self) -> Vec<Arc<dyn OutboundGuard>> {
         self.extension.outbound_guards()
     }
+}
+
+/// `agent check` / `agent doctor` for an [`LlmAgent`]. Messages name settings, never values.
+async fn doctor<X>(config: LlmAgentConfig<X>, live: bool) -> Vec<Check> {
+    let mut out = Vec::new();
+    let provider = match config.llm.build_provider() {
+        Ok(p) => {
+            out.push(Check::ok(
+                "agent.llm",
+                format!("{} · {}", p.name(), config.llm.model),
+            ));
+            Some(p)
+        }
+        Err(e) => {
+            out.push(Check::error("agent.llm", e.to_string()).hint(
+                "set the provider's key in .env (e.g. ANTHROPIC_API_KEY) or fix llm.provider/model",
+            ));
+            None
+        }
+    };
+    if let Some(file) = &config.instructions.file
+        && !file.exists()
+    {
+        out.push(
+            Check::error(
+                "agent.instructions.file",
+                format!("{} not found", file.display()),
+            )
+            .hint("paths are relative to the directory the agent runs in"),
+        );
+    }
+    if config.knowledge.path.is_some() {
+        out.push(match Knowledge::load(&config.knowledge) {
+            Ok(kb) if kb.is_empty() => {
+                Check::warning("agent.knowledge", "no documents matched knowledge.include")
+            }
+            Ok(kb) => Check::ok("agent.knowledge", format!("{} passages", kb.len())),
+            Err(e) => Check::error("agent.knowledge", e.to_string())
+                .hint("knowledge.path is relative to the directory the agent runs in"),
+        });
+    }
+    if let Err(e) = crate::http_tools::build(&config.http_tools) {
+        out.push(Check::error("agent.http_tools", e));
+    }
+    if let Some(p) = &provider
+        && let Err(e) = config.web.build(&p.capabilities())
+    {
+        out.push(Check::error("agent.web", e));
+    }
+    if !live {
+        return out;
+    }
+    if let Some(p) = &provider {
+        out.push(match p.check().await {
+            Ok(Some(info)) => Check::ok("agent.llm (live)", info),
+            Ok(None) => Check::ok(
+                "agent.llm (live)",
+                "this provider can't be checked for free; skipped",
+            ),
+            Err(e) => Check::error("agent.llm (live)", e.to_string())
+                .hint("check the API key, llm.model and llm.base_url"),
+        });
+    }
+    #[cfg(feature = "mcp")]
+    if !config.mcp.servers.is_empty() {
+        out.push(match crate::mcp::McpTools::connect(&config.mcp).await {
+            Ok(tools) => Check::ok("agent.mcp", format!("{} tools", tools.tools().len())),
+            Err(e) => Check::error("agent.mcp", e.to_string())
+                .hint("check the server's command/url; run it by hand to see its error"),
+        });
+    }
+    out
 }

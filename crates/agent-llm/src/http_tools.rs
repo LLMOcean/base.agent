@@ -38,7 +38,7 @@ use serde_json::{Map, Value, json};
 use crate::{Tool, ToolContext, ToolOutput};
 
 /// One `http_tools` entry.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct HttpToolConfig {
     pub name: String,
@@ -114,7 +114,8 @@ fn placeholders(s: &str) -> Vec<String> {
     out
 }
 
-/// Replace `${env:NAME}` with the variable's value.
+/// Replace `${env:NAME}` with the variable's value (`${env:NAME:-fallback}`: the fallback when
+/// it isn't set).
 fn resolve_env(value: &str, tool: &str) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = value;
@@ -124,11 +125,19 @@ fn resolve_env(value: &str, tool: &str) -> Result<String, String> {
         let end = after
             .find('}')
             .ok_or_else(|| format!("http_tools.{tool}: unclosed ${{env:…}}"))?;
-        let var = &after[..end];
-        let val = std::env::var(var)
-            .ok()
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| format!("http_tools.{tool}: environment variable {var} is not set"))?;
+        let (var, fallback) = match after[..end].split_once(":-") {
+            Some((v, f)) => (v, Some(f)),
+            None => (&after[..end], None),
+        };
+        let val = match (std::env::var(var).ok().filter(|v| !v.is_empty()), fallback) {
+            (Some(v), _) => v,
+            (None, Some(f)) => f.to_owned(),
+            (None, None) => {
+                return Err(format!(
+                    "http_tools.{tool}: environment variable {var} is not set"
+                ));
+            }
+        };
         out.push_str(&val);
         rest = &after[end + 1..];
     }
@@ -374,6 +383,10 @@ mod tests {
         assert!(
             env.contains("BASE_AGENT_TEST_SURELY_UNSET is not set"),
             "{env}"
+        );
+        assert_eq!(
+            resolve_env("Bearer ${env:BASE_AGENT_TEST_SURELY_UNSET:-dev}", "t").unwrap(),
+            "Bearer dev"
         );
     }
 

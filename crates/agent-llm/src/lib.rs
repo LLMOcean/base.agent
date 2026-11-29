@@ -47,7 +47,7 @@ pub mod web;
 
 pub use agent::{
     CardConfig, Instructions, LlmAgent, LlmAgentBuilder, LlmAgentConfig, LlmExtension, NoExtension,
-    NoExtensionConfig, SkillConfig,
+    NoExtensionConfig, SkillConfig, project_root,
 };
 pub use anthropic::AnthropicClient;
 pub use chat::{ChatOutcome, ChatSink, ChatStop, NullSink, REFUSAL_TEXT, run_chat};
@@ -85,6 +85,12 @@ pub trait LlmProvider: Send + Sync {
     fn model(&self) -> &str;
     fn capabilities(&self) -> ProviderCapabilities;
     async fn stream(&self, request: &ModelRequest) -> Result<EventStream, LlmError>;
+
+    /// Check credentials and model without spending tokens (`agent doctor`). `Ok(None)`: this
+    /// provider can't check; `Ok(Some(info))`: fine.
+    async fn check(&self) -> Result<Option<String>, LlmError> {
+        Ok(None)
+    }
 }
 
 /// LLM errors.

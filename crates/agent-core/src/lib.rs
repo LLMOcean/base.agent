@@ -10,6 +10,7 @@ mod agent;
 pub mod approval;
 mod card;
 mod channel;
+pub mod check;
 mod context;
 mod error;
 pub mod guard;
@@ -22,6 +23,7 @@ pub use a2a::{AgentMessage, PeerAgent, TaskClient, TaskRequest, TaskState, TaskS
 pub use agent::{Agent, InitContext, Recorder};
 pub use card::{AgentCard, Skill};
 pub use channel::{Capabilities, ChannelAdapter};
+pub use check::{Check, CheckStatus};
 pub use context::{Command, PeerClient, TurnContext};
 pub use error::{Error, Result};
 pub use handler::{Handler, Ignore};

@@ -40,7 +40,7 @@ fn err(e: impl std::fmt::Display) -> Error {
 
 /// `channels.mattermost:` config section. The token comes from env
 /// (`BASE_AGENT__CHANNELS__MATTERMOST__TOKEN`).
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct MattermostConfig {
     pub enabled: bool,

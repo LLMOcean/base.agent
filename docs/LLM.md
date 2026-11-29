@@ -2,7 +2,13 @@
 
 `agent-llm` turns a base-agent into an LLM agent. Most agents are **config only**
 (`agent_llm::LlmAgent`); Rust goes in an `LlmExtension` when you need your own tools or
-workflow steps. Start a fork with `scripts/new-agent.sh <id> --llm`.
+workflow steps. Start a fork with `scripts/new-agent.sh <id> --llm`, or from a complete example:
+`--template support` (knowledge + shop API + approved refunds), `research` (web search, fetch,
+sub-agent), `ops` (role-restricted API tools, approved restarts) or `triage` (a Rust workflow).
+
+Before you finish any change: `cargo run -q -p agent -- check` (typos, secrets, files),
+`cargo test -p agent` (`TestAgent` tests and evals). Coding assistants find step-by-step skills
+in `.agents/skills/` and `.claude/skills/`.
 
 The same rules as every agent apply: no message persistence (conversation context is in
 memory), no message content in logs, metrics or traces, secrets from the environment.

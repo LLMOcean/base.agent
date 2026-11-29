@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 
 /// `access:` config section.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct AccessConfig {
     pub roles: BTreeMap<String, Vec<String>>,
@@ -51,7 +51,7 @@ impl Default for AccessConfig {
 }
 
 /// Approval requirement for a command.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ApprovalRule {
     /// Roles that may approve.

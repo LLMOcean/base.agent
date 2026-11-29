@@ -46,6 +46,12 @@ jobs:
           else  # self-hosted runners may not have it
             docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:stable deploy/dev.sh scripts/*.sh
           fi
+      - name: assistant skills and config schema are up to date
+        run: |
+          scripts/sync-skills.sh --check
+          cargo run -q -p agent -- schema --out - > /tmp/agent.schema.json
+          diff -q config/agent.schema.json /tmp/agent.schema.json ||
+            { echo "config/agent.schema.json is stale: run cargo run -p agent -- schema"; exit 1; }
       - name: rename script still produces a working agent
         run: |
           work=$(mktemp -d)
@@ -58,18 +64,21 @@ jobs:
           cargo test -p agent
           out=$(echo '!help' | cargo run -q -p agent)
           grep -q 'CI Test Agent' <<<"$out" || { echo "$out"; exit 1; }
-      - name: rename script --llm produces a working LLM agent
+      - name: every template produces a working agent
         run: |
-          work=$(mktemp -d)
-          git ls-files -z | xargs -0 cp --parents -t "$work"
-          cd "$work"
-          scripts/new-agent.sh ci-llm-agent --llm
-          grep -q 'id: ci-llm-agent' config/agent.yaml
-          grep -q 'model: claude-opus-5-5' config/agent.yaml
           export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
-          cargo fmt -p agent --check
-          cargo clippy -p agent --all-targets -- -D warnings
-          cargo test -p agent
+          for t in $(ls templates | grep -v README); do
+            work=$(mktemp -d)
+            git ls-files -z | xargs -0 cp --parents -t "$work"
+            (
+              cd "$work"
+              git init -q && git add -A && git -c user.name=ci -c user.email=ci@ci commit -qm base
+              scripts/new-agent.sh "ci-$t" --template "$t"
+              git add -A && git -c user.name=ci -c user.email=ci@ci commit -qm start
+              echo "== template $t"
+              scripts/assistant-benchmark.sh "$(git rev-parse HEAD)"
+            )
+          done
 
   msrv:
     name: MSRV (1.96)

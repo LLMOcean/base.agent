@@ -29,7 +29,7 @@ impl ConversationKey {
 }
 
 /// `context:` config section.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ContextConfig {
     /// Messages kept per conversation. `0` disables context entirely.

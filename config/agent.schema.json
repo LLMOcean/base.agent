@@ -1,0 +1,624 @@
+{
+  "type": "object",
+  "properties": {
+    "identity": {
+      "$ref": "#/$defs/IdentityConfig"
+    },
+    "channels": {
+      "$ref": "#/$defs/ChannelsConfig"
+    },
+    "runtime": {
+      "$ref": "#/$defs/RuntimeConfig"
+    },
+    "pipeline": {
+      "$ref": "#/$defs/PipelineConfig"
+    },
+    "context": {
+      "$ref": "#/$defs/ContextConfig"
+    },
+    "http": {
+      "$ref": "#/$defs/HttpConfig"
+    },
+    "telemetry": {
+      "$ref": "#/$defs/TelemetryConfig"
+    },
+    "access": {
+      "$ref": "#/$defs/AccessConfig"
+    },
+    "guardrails": {
+      "$ref": "#/$defs/GuardrailsConfig"
+    },
+    "agent": {
+      "properties": {
+        "prefix": {
+          "description": "Text prepended to every echoed message.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "type": "object",
+      "description": "Agent-specific config: the `agent:` section of `config/agent.yaml`."
+    }
+  },
+  "required": [
+    "identity"
+  ],
+  "description": "Full configuration file. `A` is the agent's own config (the `agent:` section).",
+  "title": "Config",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "IdentityConfig": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable agent ID, e.g. `echo-agent`."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name."
+        },
+        "user_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The agent's own user IDs on channels (filled in by channel adapters later as well).",
+          "default": []
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "description": "`identity:` section."
+    },
+    "ChannelsConfig": {
+      "type": "object",
+      "properties": {
+        "cli": {
+          "$ref": "#/$defs/CliConfig"
+        },
+        "matrix": {
+          "$ref": "#/$defs/MatrixConfig"
+        },
+        "nats": {
+          "$ref": "#/$defs/NatsConfig"
+        },
+        "mattermost": {
+          "$ref": "#/$defs/MattermostConfig"
+        }
+      },
+      "description": "`channels:` section."
+    },
+    "CliConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "description": "`channels.cli:` section."
+    },
+    "MatrixConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "homeserver": {
+          "type": "string",
+          "description": "Homeserver base URL, e.g. `https://matrix.example.org`.",
+          "default": ""
+        },
+        "user": {
+          "type": "string",
+          "description": "The agent's Matrix user: full ID (`@echo-agent:example.org`) or localpart.",
+          "default": ""
+        },
+        "password": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Password login (recommended). The device created on first login is saved with the\ncrypto store and reused, so no access token is stored on disk.",
+          "default": null
+        },
+        "access_token": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Alternative to `password`: an existing access token, together with `device_id`.",
+          "default": null
+        },
+        "device_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Device ID of `access_token`. Not used with password login (the store owns the device).",
+          "default": null
+        },
+        "device_name": {
+          "type": "string",
+          "description": "Device display name. Also identifies the agent's own old devices for cleanup.",
+          "default": "base-agent"
+        },
+        "store_path": {
+          "type": "string",
+          "description": "Directory of the SQLite **crypto-only** store (keys and device identity, no messages).",
+          "default": "data/matrix"
+        },
+        "store_passphrase": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Passphrase encrypting the crypto store. Required.",
+          "default": null
+        },
+        "invite_allowlist": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Who may invite the agent into rooms: full user IDs (`@alice:example.org`), whole\nservers (`*:example.org`), or `*` for anyone. Empty: invites are rejected.",
+          "default": []
+        },
+        "cross_signing": {
+          "type": "boolean",
+          "description": "Set up cross-signing for the agent's own device (needs `password`). Clients that only\nshare keys with cross-signed devices (e.g. Element X) require this.",
+          "default": true
+        },
+        "msgtype": {
+          "$ref": "#/$defs/MsgType",
+          "description": "`text` or `notice`."
+        },
+        "registry_room": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Room where agents publish their cards and discover each other: an alias\n(`#agents:example.org`) or room ID. Unset: no discovery.",
+          "default": null
+        },
+        "create_registry_room": {
+          "type": "boolean",
+          "description": "Create the registry room if the alias doesn't exist yet (handy in dev; in production\ncreate it once by hand and leave this off).",
+          "default": false
+        },
+        "sync_timeout_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Long-poll timeout for `/sync`.",
+          "default": 30
+        }
+      },
+      "description": "`channels.matrix:` config section.\n\nSecrets (`password`, `access_token`, `store_passphrase`) come from environment variables,\ne.g. `BASE_AGENT__CHANNELS__MATRIX__PASSWORD`. `Debug` output redacts them."
+    },
+    "MsgType": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "text",
+          "description": "`m.text`: regular messages."
+        },
+        {
+          "type": "string",
+          "const": "notice",
+          "description": "`m.notice`: bot-style messages; by convention other bots don't respond to them."
+        }
+      ],
+      "description": "Message type used for the agent's messages."
+    },
+    "NatsConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "url": {
+          "type": "string",
+          "description": "Server URL(s), comma-separated.",
+          "default": "nats://localhost:4222"
+        },
+        "token": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "user": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "password": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent's NATS name (its user ID here and part of its inbox). Default: agent ID.",
+          "default": null
+        },
+        "subject_prefix": {
+          "type": "string",
+          "default": "agents"
+        },
+        "subscriptions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Extra subjects to listen on (group conversations; the agent answers when mentioned).",
+          "default": []
+        },
+        "jetstream": {
+          "type": "boolean",
+          "description": "Read the inbox through a durable JetStream consumer.",
+          "default": false
+        },
+        "stream": {
+          "type": "string",
+          "description": "JetStream stream capturing `<prefix>.*.inbox` (created if missing).",
+          "default": "AGENT_INBOXES"
+        },
+        "registry_bucket": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "KV bucket for agent cards (created if missing). Unset: no discovery.",
+          "default": null
+        }
+      },
+      "description": "`channels.nats:` config section. Secrets via env (`BASE_AGENT__CHANNELS__NATS__TOKEN`, ...)."
+    },
+    "MattermostConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "url": {
+          "type": "string",
+          "description": "Server URL, e.g. `https://chat.example.org`.",
+          "default": "http://localhost:8065"
+        },
+        "token": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Personal access token of the agent's (bot) account.",
+          "default": null
+        },
+        "reply_in_thread": {
+          "type": "boolean",
+          "description": "In channels, answer in a thread under the message (DMs never use threads).",
+          "default": true
+        }
+      },
+      "description": "`channels.mattermost:` config section. The token comes from env\n(`BASE_AGENT__CHANNELS__MATTERMOST__TOKEN`)."
+    },
+    "RuntimeConfig": {
+      "type": "object",
+      "properties": {
+        "queue_size": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Capacity of the inbound queue shared by all channels (backpressure when full).",
+          "default": 256
+        },
+        "conversation_queue_size": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Capacity of each conversation's queue.",
+          "default": 32
+        },
+        "max_concurrency": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Maximum messages handled concurrently across all conversations.",
+          "default": 32
+        },
+        "worker_idle_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "A conversation's worker stops after this many idle seconds (restarted on demand).",
+          "default": 60
+        },
+        "shutdown_timeout_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Seconds to wait for in-flight work and channels to finish on shutdown.",
+          "default": 10
+        },
+        "strict_config": {
+          "type": "boolean",
+          "description": "Refuse to start when the config has unknown keys (typos). Off: they are warnings.",
+          "default": false
+        }
+      },
+      "description": "`runtime:` section."
+    },
+    "PipelineConfig": {
+      "type": "object",
+      "properties": {
+        "ignore_bots": {
+          "type": "boolean",
+          "description": "Ignore messages from senders the platform marks as bots.",
+          "default": true
+        },
+        "bot_allowlist": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Bot user IDs that are accepted even when `ignore_bots` is on (e.g. peer agents).",
+          "default": []
+        },
+        "ignore_edits": {
+          "type": "boolean",
+          "description": "Ignore message edits.",
+          "default": true
+        },
+        "dedupe_ttl_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "How long a message ID is remembered for duplicate detection.",
+          "default": 600
+        },
+        "dedupe_capacity": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Maximum message IDs remembered for duplicate detection.",
+          "default": 100000
+        }
+      },
+      "description": "`pipeline:` section: built-in inbound filters."
+    },
+    "ContextConfig": {
+      "type": "object",
+      "properties": {
+        "max_messages": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Messages kept per conversation. `0` disables context entirely.",
+          "default": 20
+        },
+        "max_age_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Messages older than this are dropped; idle conversations are evicted after it too.",
+          "default": 1800
+        },
+        "max_conversations": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Upper bound on conversations held in memory (least recently used are evicted).",
+          "default": 10000
+        }
+      },
+      "description": "`context:` config section."
+    },
+    "HttpConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Serve the endpoints. Off by default so embedded/test runtimes don't bind ports.",
+          "default": false
+        },
+        "bind": {
+          "type": "string",
+          "description": "Listen address. Keep it on localhost unless a trusted network needs it.",
+          "default": "127.0.0.1:8090"
+        }
+      },
+      "description": "`http:` config section."
+    },
+    "TelemetryConfig": {
+      "type": "object",
+      "properties": {
+        "log_format": {
+          "$ref": "#/$defs/LogFormat",
+          "description": "`text` (default) or `json`."
+        },
+        "log_filter": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Log filter, e.g. `info,channel_matrix=debug`. `RUST_LOG` takes precedence.",
+          "default": null
+        },
+        "otlp_endpoint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "OTLP/HTTP base URL, e.g. `http://localhost:4318`. Falls back to\n`OTEL_EXPORTER_OTLP_ENDPOINT`; tracing export is off when neither is set.",
+          "default": null
+        },
+        "service_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`service.name` of exported traces. Defaults to the agent ID.",
+          "default": null
+        },
+        "trace_filter": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Which spans are exported (EnvFilter syntax). Defaults to [`DEFAULT_TRACE_FILTER`]:\nthe agent's spans, without matrix-sdk / ruma / HTTP-stack internals.",
+          "default": null
+        }
+      },
+      "description": "`telemetry:` config section."
+    },
+    "LogFormat": {
+      "type": "string",
+      "enum": [
+        "text",
+        "json"
+      ],
+      "description": "Log line format."
+    },
+    "AccessConfig": {
+      "type": "object",
+      "properties": {
+        "roles": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": {}
+        },
+        "default_roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "user"
+          ]
+        },
+        "chat": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "commands": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": {}
+        },
+        "skills": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": {}
+        },
+        "approvals": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ApprovalRule"
+          }
+        },
+        "deny_message": {
+          "type": "string",
+          "description": "Reply when a command is refused.",
+          "default": "Sorry, you're not allowed to do that."
+        }
+      },
+      "description": "`access:` config section."
+    },
+    "ApprovalRule": {
+      "type": "object",
+      "properties": {
+        "approvers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Roles that may approve.",
+          "default": [
+            "admin"
+          ]
+        },
+        "timeout_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Requests expire after this many seconds.",
+          "default": 600
+        },
+        "allow_self": {
+          "type": "boolean",
+          "description": "Whether the requester may approve their own request.",
+          "default": false
+        }
+      },
+      "description": "Approval requirement for a command."
+    },
+    "GuardrailsConfig": {
+      "type": "object",
+      "properties": {
+        "max_input_chars": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 20000
+        },
+        "block_inbound": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "redact_secrets": {
+          "type": "boolean",
+          "default": true
+        },
+        "redact_outbound": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "blocked_message": {
+          "type": "string",
+          "description": "Reply to a blocked message.",
+          "default": "Sorry, I can't process that message."
+        }
+      },
+      "description": "`guardrails:` config section."
+    }
+  }
+}
