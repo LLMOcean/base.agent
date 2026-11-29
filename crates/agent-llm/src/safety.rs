@@ -30,7 +30,7 @@ use crate::knowledge::glob_match;
 use crate::{Tool, ToolContext, ToolOutput, ToolSet};
 
 /// `tools:` config section.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ToolPolicy {
     /// Tool-name glob → roles allowed to use matching tools (any of them). A tool matched by
@@ -94,7 +94,7 @@ impl ToolPolicy {
 }
 
 /// `limits:` config section.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct Limits {
     /// Tool calls per message (0 = unlimited).

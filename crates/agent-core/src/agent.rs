@@ -86,4 +86,16 @@ pub trait Agent: Sized + Send + Sync + 'static {
     fn outbound_guards(&self) -> Vec<Arc<dyn OutboundGuard>> {
         Vec::new()
     }
+
+    /// JSON Schema of [`Self::Config`] (the `agent:` section), for `agent check`, `agent
+    /// schema` and editor autocomplete. `None`: the section isn't checked for unknown keys.
+    fn config_schema() -> Option<serde_json::Value> {
+        None
+    }
+
+    /// Agent-specific setup checks for `agent check` (`live: false`: no network) and `agent
+    /// doctor` (`live: true`: may call services, e.g. validate an API key). Default: none.
+    async fn doctor(_config: Self::Config, _live: bool) -> Vec<crate::Check> {
+        Vec::new()
+    }
 }

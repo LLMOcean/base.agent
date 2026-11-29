@@ -29,14 +29,14 @@ use serde::Deserialize;
 use serde_json::Value;
 
 /// `mcp:` config section.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct McpConfig {
     pub servers: Vec<McpServerConfig>,
 }
 
 /// One MCP server: either `command` (stdio) or `url` (streamable HTTP).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct McpServerConfig {
     /// Short name; prefixes tool names (`<name>__<tool>`).

@@ -12,9 +12,9 @@ default = ["mcp"]
 # MCP client: tools from MCP servers (stdio child processes or streamable HTTP).
 mcp = ["dep:rmcp"]
 # Test kit: in-process `MockProvider` and HTTP mocks of the Claude and OpenAI APIs.
-testing = ["dep:axum", "tokio/net", "tokio/rt"]
+testing = ["dep:axum", "tokio/net", "tokio/rt", "dep:agent-runtime", "dep:channel-cli", "dep:tokio-util"]
 # Evals: scenario files run against the agent (mock or live model). Pulls in the runtime.
-eval = ["testing", "dep:agent-runtime", "dep:channel-cli", "dep:figment", "dep:tokio-util"]
+eval = ["testing", "dep:figment"]
 
 [dependencies]
 agent-core.workspace = true

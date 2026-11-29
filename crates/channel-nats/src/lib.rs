@@ -36,7 +36,7 @@ fn err(e: impl std::fmt::Display) -> Error {
 }
 
 /// `channels.nats:` config section. Secrets via env (`BASE_AGENT__CHANNELS__NATS__TOKEN`, ...).
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct NatsConfig {
     pub enabled: bool,

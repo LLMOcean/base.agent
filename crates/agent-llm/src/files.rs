@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::model::Part;
 
 /// `files:` config section.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct FilesConfig {
     pub enabled: bool,

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 /// Message type used for the agent's messages.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MsgType {
     /// `m.text`: regular messages.
@@ -18,7 +18,7 @@ pub enum MsgType {
 ///
 /// Secrets (`password`, `access_token`, `store_passphrase`) come from environment variables,
 /// e.g. `BASE_AGENT__CHANNELS__MATRIX__PASSWORD`. `Debug` output redacts them.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct MatrixConfig {
     pub enabled: bool,

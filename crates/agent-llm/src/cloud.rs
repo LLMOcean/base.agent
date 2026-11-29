@@ -25,7 +25,7 @@ use serde::Deserialize;
 use crate::LlmError;
 
 /// `llm.bedrock` options.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct BedrockOptions {
     /// AWS region (default: `AWS_REGION`, then `AWS_DEFAULT_REGION`).
@@ -33,7 +33,7 @@ pub struct BedrockOptions {
 }
 
 /// `llm.vertex` options.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct VertexOptions {
     /// GCP project (default: `GOOGLE_CLOUD_PROJECT`, then `ANTHROPIC_VERTEX_PROJECT_ID`).

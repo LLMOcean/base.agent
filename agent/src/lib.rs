@@ -8,7 +8,7 @@ use serde::Deserialize;
 use handlers::{Echo, EchoTask, Help, WhoAmI};
 
 /// Agent-specific config: the `agent:` section of `config/agent.yaml`.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct EchoConfig {
     /// Text prepended to every echoed message.
     #[serde(default)]
@@ -23,6 +23,11 @@ pub struct EchoAgent {
 #[async_trait]
 impl Agent for EchoAgent {
     type Config = EchoConfig;
+
+    /// Lets `agent check` catch typos in the `agent:` section and editors autocomplete it.
+    fn config_schema() -> Option<serde_json::Value> {
+        serde_json::to_value(schemars::schema_for!(EchoConfig)).ok()
+    }
 
     async fn init(config: EchoConfig, _ctx: &InitContext) -> Result<Self> {
         Ok(Self { config })

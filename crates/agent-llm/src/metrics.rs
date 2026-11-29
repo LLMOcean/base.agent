@@ -26,7 +26,7 @@ use crate::model::{ModelRequest, ProviderCapabilities, StopReason, StreamEvent, 
 use crate::{EventStream, LlmError, LlmProvider, Tool, ToolContext, ToolOutput, ToolSet};
 
 /// Price of a model in USD per million tokens.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ModelPrice {
     pub input: f64,

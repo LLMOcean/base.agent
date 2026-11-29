@@ -87,13 +87,12 @@ agent-runtime.workspace = true
 anyhow.workspace = true
 schemars.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
 agent-llm = { workspace = true, features = ["testing", "eval"] }
-channel-cli.workspace = true
 serde_json.workspace = true
-tokio-util.workspace = true
 
 [lints]
 workspace = true
@@ -118,7 +117,7 @@ use serde::Deserialize;
 pub type MyAgent = agent_llm::LlmAgent<Extension>;
 
 /// Extension settings: extra keys in the `agent:` section, next to `llm:`, `instructions:`, ...
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ExtensionConfig {}
 
@@ -134,6 +133,11 @@ struct WordCount {
 impl LlmExtension for Extension {
     type Config = ExtensionConfig;
 
+    /// Lets `agent check` validate your keys and editors autocomplete them.
+    fn config_schema() -> Option<serde_json::Value> {
+        Some(agent_llm::schema::of::<ExtensionConfig>())
+    }
+
     async fn init(_config: &ExtensionConfig, agent: &mut LlmAgentBuilder) -> Result<Self> {
         // An example tool; replace it with your own.
         agent.tool(agent_llm::tool(
@@ -148,71 +152,29 @@ RS
   cat >agent/tests/agent.rs <<'RS'
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The agent against a mock model API (never the real one in `cargo test`).
+//! The agent with a scripted mock model (never the real one in `cargo test`).
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use agent::MyAgent;
-use agent_core::prelude::*;
-use agent_llm::LlmAgentConfig;
-use agent_llm::testing::{MockServer, anthropic};
-use agent_runtime::Settings;
-use channel_cli::MemoryChannel;
-use tokio_util::sync::CancellationToken;
+use agent::Extension;
+use agent_llm::testing::{MockReply, TestAgent};
+use agent_llm::{LlmAgentConfig, Part};
+use serde_json::json;
 
 #[tokio::test]
-async fn answers_a_dm_using_the_word_count_tool() {
-    let mock = MockServer::anthropic(vec![
-        anthropic::response(
-            vec![anthropic::tool_use(
-                0,
-                "t1",
-                "word_count",
-                &["{\"text\": \"one two three\"}"],
-            )],
-            "tool_use",
-        ),
-        anthropic::answer(&["That's 3 words."]),
-    ])
-    .await;
-    let mut config = LlmAgentConfig::default();
-    config.llm.api_key = Some("test-key".into());
-    config.llm.base_url = Some(mock.base_url.clone());
-
-    let (channel, mut h) = MemoryChannel::new("mem");
-    let channels: Vec<Arc<dyn ChannelAdapter>> = vec![channel];
-    let identity = AgentIdentity {
-        id: "test".into(),
-        name: "Test".into(),
-        user_ids: vec![],
-    };
-    let stop = CancellationToken::new();
-    let token = stop.clone();
-    let task = tokio::spawn(async move {
-        agent_runtime::run_with::<MyAgent>(identity, config, channels, Settings::default(), token)
-            .await
-            .unwrap();
-    });
-
-    let sender = Sender {
-        id: "@alice:x".into(),
-        display_name: None,
-        is_bot: false,
-    };
-    let text = Content::text("How many words in 'one two three'?");
-    h.inject(Envelope::new("1", "mem", "dm", sender, text).direct(true))
+async fn counts_words_with_the_tool() {
+    let mut t = TestAgent::<Extension>::new(LlmAgentConfig::default())
+        .mock([
+            MockReply::tool("word_count", json!({"text": "one two three"})),
+            MockReply::text("That's 3 words."),
+        ])
+        .start()
         .await;
-    let reply = tokio::time::timeout(Duration::from_secs(10), h.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(reply.content.text, "That's 3 words.");
-    let result = &mock.requests()[1].body["messages"][2]["content"][0];
-    assert_eq!(result["content"], "3");
-
-    stop.cancel();
-    task.await.unwrap();
+    let turn = t.say("How many words are in 'one two three'?").await;
+    turn.expect_tool("word_count")
+        .expect_reply_contains("3 words");
+    // The tool's result went back to the model.
+    let result = turn.requests[1].messages.last().unwrap().parts[0].clone();
+    assert!(matches!(result, Part::ToolResult { content, .. } if content == "3"));
+    t.stop().await;
 }
 RS
   cat >agent/evals/word-count.yaml <<'YAML'
@@ -317,7 +279,9 @@ Renamed the agent:
 Next steps:
   1. git remote add upstream <base-agent repository URL>   # if not done yet
   2. Edit agent/src/ (your handlers or tools), agent/README.md and config/agent.yaml
-  3. cargo run -p agent                      # chat with it in the terminal
+  3. cargo run -p agent -- check             # config, secrets, files (doctor: also connects)
+     cargo run -p agent -- schema            # refresh config/agent.schema.json (autocomplete)
+     cargo run -p agent -- chat              # chat with it in the terminal
   4. ./deploy/dev.sh up && ./deploy/dev.sh agent   # try it on the local Matrix stack
   5. git commit -am "chore: rename agent to $id"
 See docs/FORKING.md for keeping your fork up to date.

@@ -252,6 +252,36 @@ impl LlmProvider for AnthropicClient {
         }
     }
 
+    async fn check(&self) -> Result<Option<String>, LlmError> {
+        let Platform::Direct { url, api_key } = &self.platform else {
+            return Ok(None); // Bedrock / Vertex: no free model lookup
+        };
+        let models = format!(
+            "{}/models/{}",
+            url.trim_end_matches("/messages"),
+            self.cfg.model
+        );
+        let response = self
+            .http
+            .get(&models)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", API_VERSION)
+            .send()
+            .await?;
+        match response.status().as_u16() {
+            200 => Ok(Some(format!(
+                "API key valid, model {} available",
+                self.cfg.model
+            ))),
+            401 | 403 => Err(LlmError::Config("the API key was rejected".into())),
+            404 => Err(LlmError::Config(format!(
+                "unknown model `{}`",
+                self.cfg.model
+            ))),
+            s => Err(LlmError::Config(format!("model lookup failed: HTTP {s}"))),
+        }
+    }
+
     async fn stream(&self, req: &ModelRequest) -> Result<EventStream, LlmError> {
         let body = self.body(req);
         let name = self.name().to_owned();

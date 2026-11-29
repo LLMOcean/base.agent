@@ -1,4 +1,6 @@
-# FORK-OWNED agent configuration. See agent.example.yaml for all keys.
+# yaml-language-server: $schema=./agent.schema.json
+# FORK-OWNED agent configuration. See agent.example.yaml for all keys; `agent check` finds
+# typos and missing secrets, `agent schema` refreshes agent.schema.json (editor autocomplete).
 # No secrets here — use BASE_AGENT__* environment variables.
 
 identity:
@@ -26,6 +28,9 @@ channels:
     enabled: false                     # enabled by dev.sh agent once a bot token exists
     url: http://localhost:8065
     # token: BASE_AGENT__CHANNELS__MATTERMOST__TOKEN
+
+runtime:
+  strict_config: true   # refuse to start on unknown keys (typos); `agent check` lists them
 
 http:
   enabled: true

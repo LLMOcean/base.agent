@@ -12,7 +12,9 @@ publish.workspace = true
 agent-core.workspace = true
 agent-runtime.workspace = true
 anyhow.workspace = true
+schemars.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

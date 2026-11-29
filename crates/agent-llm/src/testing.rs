@@ -4,6 +4,8 @@
 //!   the request); records every [`ModelRequest`]. Use it for handler, agent and eval tests.
 //! - [`MockServer`] with [`anthropic`] and [`openai`] builders: HTTP mocks of the Claude
 //!   Messages and OpenAI Chat Completions APIs, for wire-format tests of the real clients.
+//! - [`TestAgent`]: a whole [`LlmAgent`](crate::LlmAgent) (your extension included) on an
+//!   in-memory channel with a mock model, in a few lines.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test helpers: failing loudly is the point
 
@@ -102,6 +104,7 @@ pub struct MockProvider {
     script: Mutex<VecDeque<MockReply>>,
     responder: Option<Box<Responder>>,
     requests: Mutex<Vec<ModelRequest>>,
+    responses: Mutex<Vec<Response>>,
     capabilities: ProviderCapabilities,
     next_call: AtomicU64,
 }
@@ -113,6 +116,7 @@ impl MockProvider {
             script: Mutex::new(replies.into_iter().collect()),
             responder: None,
             requests: Mutex::default(),
+            responses: Mutex::default(),
             capabilities: ProviderCapabilities {
                 structured_output: true,
                 ..ProviderCapabilities::default()
@@ -138,6 +142,11 @@ impl MockProvider {
     /// Requests received so far.
     pub fn requests(&self) -> Vec<ModelRequest> {
         self.requests.lock().unwrap().clone()
+    }
+
+    /// Responses served so far (to see which tools the model called).
+    pub fn responses(&self) -> Vec<Response> {
+        self.responses.lock().unwrap().clone()
     }
 
     /// The text of the last user message of request `i`.
@@ -205,7 +214,7 @@ impl LlmProvider for MockProvider {
                 other => parts.push(other),
             }
         }
-        events.push(Ok(StreamEvent::Done(Response {
+        let response = Response {
             message: Message {
                 role: Role::Assistant,
                 parts,
@@ -214,7 +223,9 @@ impl LlmProvider for MockProvider {
             usage: reply.usage,
             model: "mock-model".into(),
             invalid_tool_inputs: Default::default(),
-        })));
+        };
+        self.responses.lock().unwrap().push(response.clone());
+        events.push(Ok(StreamEvent::Done(response)));
         Ok(Box::pin(futures_util::stream::iter(events)))
     }
 }
@@ -458,5 +469,271 @@ pub mod openai {
     /// Text answer.
     pub fn answer(chunks: &[&str]) -> Scripted {
         response(vec![text(chunks)], "stop")
+    }
+}
+
+// ---- TestAgent ---------------------------------------------------------------------------------
+
+use std::time::Duration;
+
+use agent_core::prelude::*;
+use tokio_util::sync::CancellationToken;
+
+use crate::agent::{LlmAgent, LlmAgentConfig, LlmExtension, NoExtension};
+
+/// A test harness for an [`LlmAgent`](crate::LlmAgent): the real agent (config, tools, policy,
+/// runtime) on an in-memory channel, answered by a scripted [`MockProvider`].
+///
+/// ```ignore
+/// let mut t = TestAgent::<agent::Extension>::new(LlmAgentConfig::default())
+///     .mock([MockReply::tool("word_count", json!({"text": "a b"})), MockReply::text("2 words.")])
+///     .start()
+///     .await;
+/// t.say("How many words in 'a b'?").await
+///     .expect_tool("word_count")
+///     .expect_reply_contains("2 words");
+/// ```
+pub struct TestAgent<E: LlmExtension = NoExtension> {
+    config: LlmAgentConfig<E::Config>,
+    replies: Vec<MockReply>,
+    roles: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl<E: LlmExtension> TestAgent<E> {
+    pub fn new(config: LlmAgentConfig<E::Config>) -> Self {
+        Self {
+            config,
+            replies: Vec::new(),
+            roles: Default::default(),
+        }
+    }
+
+    /// The `agent:` section of a config file (e.g. the fork's `config/agent.yaml`).
+    pub fn from_config_file(path: impl AsRef<std::path::Path>) -> Self {
+        let config = agent_runtime::config::load::<LlmAgentConfig<E::Config>>(path.as_ref())
+            .unwrap_or_else(|e| panic!("loading {}: {e:#}", path.as_ref().display()));
+        Self::new(config.agent)
+    }
+
+    /// The model's replies, in order.
+    #[must_use]
+    pub fn mock(mut self, replies: impl IntoIterator<Item = MockReply>) -> Self {
+        self.replies.extend(replies);
+        self
+    }
+
+    /// Give `user` a role (as `access.roles` would).
+    #[must_use]
+    pub fn role(mut self, user: &str, role: &str) -> Self {
+        self.roles.entry(role.into()).or_default().push(user.into());
+        self
+    }
+
+    /// Start the agent.
+    pub async fn start(self) -> RunningTestAgent {
+        let mock = Arc::new(MockProvider::new(self.replies));
+        let identity = AgentIdentity {
+            id: "test-agent".into(),
+            name: "Test Agent".into(),
+            user_ids: vec!["@agent:test".into()],
+        };
+        let agent = LlmAgent::<E>::build(self.config, identity.clone(), mock.clone())
+            .await
+            .unwrap_or_else(|e| panic!("building the agent: {e}"));
+        let mut settings = agent_runtime::Settings::default();
+        settings.access.roles = self.roles;
+        let (channel, handle) = channel_cli::MemoryChannel::new("test");
+        let stop = CancellationToken::new();
+        let token = stop.clone();
+        let task = tokio::spawn(async move {
+            if let Err(e) =
+                agent_runtime::run_built(agent, identity, vec![channel as _], settings, token).await
+            {
+                panic!("test agent failed: {e:#}");
+            }
+        });
+        RunningTestAgent {
+            mock,
+            handle,
+            stop,
+            task,
+            user: "@user:test".into(),
+            next_id: 0,
+            last_approval: None,
+        }
+    }
+}
+
+/// A started [`TestAgent`].
+pub struct RunningTestAgent {
+    mock: Arc<MockProvider>,
+    handle: channel_cli::MemoryHandle,
+    stop: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+    user: String,
+    next_id: u64,
+    last_approval: Option<String>,
+}
+
+/// What happened in one turn.
+#[derive(Debug, Clone)]
+pub struct TestTurn {
+    /// The agent's answer (approval requests and their notes excluded).
+    pub reply: String,
+    /// Tools the model called, in order.
+    pub tool_calls: Vec<String>,
+    /// Requests the model got in this turn.
+    pub requests: Vec<ModelRequest>,
+}
+
+impl TestTurn {
+    #[track_caller]
+    pub fn expect_tool(&self, name: &str) -> &Self {
+        assert!(
+            self.tool_calls.iter().any(|t| t == name),
+            "expected a call to `{name}`, got {:?}",
+            self.tool_calls
+        );
+        self
+    }
+
+    #[track_caller]
+    pub fn expect_no_tools(&self) -> &Self {
+        assert!(
+            self.tool_calls.is_empty(),
+            "expected no tool calls, got {:?}",
+            self.tool_calls
+        );
+        self
+    }
+
+    #[track_caller]
+    pub fn expect_reply_contains(&self, text: &str) -> &Self {
+        assert!(
+            self.reply.contains(text),
+            "expected {text:?} in the reply {:?}",
+            self.reply
+        );
+        self
+    }
+}
+
+impl RunningTestAgent {
+    /// Send the next messages as `user` (default `@user:test`).
+    pub fn as_user(&mut self, user: &str) -> &mut Self {
+        self.user = user.into();
+        self
+    }
+
+    fn envelope(&mut self, content: Content) -> Envelope {
+        self.next_id += 1;
+        let sender = Sender {
+            id: self.user.clone(),
+            display_name: None,
+            is_bot: false,
+        };
+        Envelope::new(
+            format!("test-{}", self.next_id),
+            "test",
+            format!("dm-{}", self.user),
+            sender,
+            content,
+        )
+        .direct(true)
+    }
+
+    async fn next_message(&mut self) -> String {
+        tokio::time::timeout(Duration::from_secs(15), self.handle.recv())
+            .await
+            .expect("no message from the agent within 15 s")
+            .expect("the agent stopped")
+            .content
+            .text
+    }
+
+    /// Send `text` in a direct conversation; wait for the answer. An approval request is
+    /// remembered (see [`approve`](Self::approve)) and returned as the reply.
+    pub async fn say(&mut self, text: &str) -> TestTurn {
+        self.send(Content::text(text)).await
+    }
+
+    /// Send any content (e.g. with attachments); wait for the answer.
+    pub async fn send(&mut self, content: Content) -> TestTurn {
+        let (requests_before, responses_before) =
+            (self.mock.requests().len(), self.mock.responses().len());
+        let env = self.envelope(content);
+        self.handle.inject(env).await;
+        let reply = self.read_reply().await;
+        self.turn(reply, requests_before, responses_before)
+    }
+
+    async fn read_reply(&mut self) -> String {
+        loop {
+            let text = self.next_message().await;
+            if text.starts_with("🔐") {
+                self.last_approval = text
+                    .split("`!approve ")
+                    .nth(1)
+                    .and_then(|r| r.split('`').next())
+                    .map(str::to_owned);
+                return text;
+            }
+            if ["✅ Approved by ", "❌ Denied by ", "⌛ Request "]
+                .iter()
+                .any(|p| text.starts_with(p))
+            {
+                continue;
+            }
+            return text;
+        }
+    }
+
+    fn turn(&self, reply: String, requests_before: usize, responses_before: usize) -> TestTurn {
+        TestTurn {
+            reply,
+            tool_calls: self.mock.responses()[responses_before..]
+                .iter()
+                .flat_map(|r| r.tool_calls().into_iter().map(|(_, n, _)| n.to_owned()))
+                .collect(),
+            requests: self.mock.requests()[requests_before..].to_vec(),
+        }
+    }
+
+    /// Approve the last approval request as `approver` (who needs an approver role, see
+    /// [`TestAgent::role`]); returns the turn's answer.
+    pub async fn approve(&mut self, approver: &str) -> TestTurn {
+        self.decide(approver, true).await
+    }
+
+    /// Deny the last approval request as `approver`.
+    pub async fn deny(&mut self, approver: &str) -> TestTurn {
+        self.decide(approver, false).await
+    }
+
+    async fn decide(&mut self, approver: &str, approve: bool) -> TestTurn {
+        let id = self
+            .last_approval
+            .take()
+            .expect("no pending approval request");
+        let (requests_before, responses_before) =
+            (self.mock.requests().len(), self.mock.responses().len());
+        let user = std::mem::replace(&mut self.user, approver.into());
+        let command = if approve { "approve" } else { "deny" };
+        let mut env = self.envelope(Content::text(format!("!{command} {id}")));
+        env.conversation = format!("dm-{user}").into();
+        self.user = user;
+        self.handle.inject(env).await;
+        let reply = self.read_reply().await;
+        self.turn(reply, requests_before, responses_before)
+    }
+
+    /// The mock model (all requests and responses so far).
+    pub fn model(&self) -> &MockProvider {
+        &self.mock
+    }
+
+    pub async fn stop(self) {
+        self.stop.cancel();
+        let _ = self.task.await;
     }
 }

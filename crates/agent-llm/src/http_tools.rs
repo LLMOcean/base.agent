@@ -38,7 +38,7 @@ use serde_json::{Map, Value, json};
 use crate::{Tool, ToolContext, ToolOutput};
 
 /// One `http_tools` entry.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct HttpToolConfig {
     pub name: String,

@@ -50,7 +50,9 @@ dependencies = [
  "agent-runtime",
  "anyhow",
  "channel-cli",
+ "schemars",
  "serde",
+ "serde_json",
  "tokio",
  "tokio-util",
 ]
@@ -61,6 +63,7 @@ version = "2.0.0"
 dependencies = [
  "agent-core",
  "moka",
+ "schemars",
  "serde",
 ]
 
@@ -70,6 +73,7 @@ version = "2.0.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "schemars",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -135,6 +139,7 @@ dependencies = [
  "matrix-sdk",
  "regex",
  "reqwest",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
@@ -153,6 +158,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "prometheus-client",
+ "schemars",
  "serde",
  "tracing",
  "tracing-opentelemetry",
@@ -644,6 +650,7 @@ dependencies = [
  "async-trait",
  "matrix-sdk",
  "matrix-sdk-sqlite",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
@@ -659,6 +666,7 @@ dependencies = [
  "async-trait",
  "futures-util",
  "reqwest",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
@@ -677,6 +685,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-util",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",

@@ -34,7 +34,7 @@ use crate::model::{Message, ModelRequest, Usage};
 use crate::{LlmProvider, Tool, ToolContext, ToolOutput, ToolSet};
 
 /// `peers:` config section.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct PeerToolsConfig {
     pub enabled: bool,
@@ -61,7 +61,7 @@ impl Default for PeerToolsConfig {
 }
 
 /// A sub-agent (`subagents:` entry).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct SubagentConfig {
     /// Tool name becomes `delegate_<name>`.

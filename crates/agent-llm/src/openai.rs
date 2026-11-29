@@ -192,6 +192,36 @@ impl LlmProvider for OpenAiClient {
         }
     }
 
+    async fn check(&self) -> Result<Option<String>, LlmError> {
+        let url = self.url.trim_end_matches("/chat/completions").to_owned() + "/models";
+        let mut request = self.http.get(&url);
+        if let Some(key) = &self.api_key {
+            request = request.bearer_auth(key);
+        }
+        let response = request.send().await?;
+        match response.status().as_u16() {
+            200 => {
+                let body: Value = response.json().await.unwrap_or_default();
+                let listed = body["data"]
+                    .as_array()
+                    .is_some_and(|m| m.iter().any(|m| m["id"] == self.cfg.model.as_str()));
+                if listed {
+                    Ok(Some(format!(
+                        "server reachable, model {} available",
+                        self.cfg.model
+                    )))
+                } else {
+                    Err(LlmError::Config(format!(
+                        "the server doesn't list model `{}`",
+                        self.cfg.model
+                    )))
+                }
+            }
+            401 | 403 => Err(LlmError::Config("the API key was rejected".into())),
+            s => Err(LlmError::Config(format!("model list failed: HTTP {s}"))),
+        }
+    }
+
     async fn stream(&self, req: &ModelRequest) -> Result<EventStream, LlmError> {
         let body = self.body(req);
         let response = http::send_with_retries(OPENAI, self.cfg.max_retries, || {

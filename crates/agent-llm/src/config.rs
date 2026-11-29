@@ -12,7 +12,7 @@ use crate::{AnthropicClient, LlmError, LlmProvider, OpenAiClient};
 pub(crate) const DEFAULT_MODEL: &str = "claude-opus-5-5";
 
 /// Which API to talk to.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderKind {
     /// Claude Messages API (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`).
@@ -31,7 +31,7 @@ pub enum ProviderKind {
 ///
 /// The API key comes from `api_key` (set it via env, e.g. `BASE_AGENT__AGENT__LLM__API_KEY`) or
 /// the provider's standard variable. `Debug` redacts it.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct LlmConfig {
     pub provider: ProviderKind,
@@ -75,7 +75,7 @@ pub struct LlmConfig {
 }
 
 /// Options for OpenAI-compatible servers.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct OpenAiOptions {
     /// `reasoning_effort` for reasoning models (`low`, `medium`, `high`); unset = not sent

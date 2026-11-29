@@ -10,6 +10,7 @@
 //! ```
 
 mod approvals;
+mod check;
 pub mod config;
 mod guardrails;
 mod http;
@@ -35,14 +36,49 @@ pub struct Args {
     #[arg(
         short,
         long,
+        global = true,
         env = "BASE_AGENT_CONFIG",
         default_value = "config/agent.yaml"
     )]
     pub config: PathBuf,
 
     /// Only start these channels (comma-separated), overriding `enabled` in config.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, global = true, value_delimiter = ',')]
     pub channel: Vec<String>,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// Subcommands (default: `run`).
+#[derive(Debug, clap::Subcommand)]
+pub enum Command {
+    /// Run the agent.
+    Run,
+    /// Check the config without connecting anywhere: syntax, unknown keys (typos), secrets
+    /// and files the agent needs. Exit code 1 on errors.
+    Check {
+        /// Machine-readable output (for scripts and coding assistants).
+        #[arg(long)]
+        json: bool,
+        /// Treat warnings (e.g. unknown keys) as errors.
+        #[arg(long)]
+        strict: bool,
+    },
+    /// `check` plus live checks: channels log in, the model API key and model are valid, MCP
+    /// servers start. Calls the services; spends no model tokens.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write the config's JSON Schema (editor autocomplete and validation).
+    Schema {
+        /// Output file (`-` for stdout).
+        #[arg(long, default_value = "config/agent.schema.json")]
+        out: PathBuf,
+    },
+    /// Chat with the agent in the terminal (only the CLI channel).
+    Chat,
 }
 
 /// Parse arguments, load config, start channels and run until shutdown (Ctrl-C / SIGTERM,
@@ -50,7 +86,33 @@ pub struct Args {
 pub async fn run<A: Agent>() -> anyhow::Result<()> {
     // First, so `.env` can provide everything below (config path, secrets, RUST_LOG, API keys).
     let env_file = load_env_file()?;
-    let args = Args::parse();
+    let mut args = Args::parse();
+    match args.command.take() {
+        Some(Command::Check { json, strict }) => {
+            let (checks, _) = check::check::<A>(&args.config, false).await;
+            return finish(check::report(&checks, json, strict));
+        }
+        Some(Command::Doctor { json }) => {
+            let checks = doctor::<A>(&args).await;
+            return finish(check::report(&checks, json, false));
+        }
+        Some(Command::Schema { out }) => {
+            let schema = serde_json::to_string_pretty(&check::config_schema::<A>())?;
+            if out.as_os_str() == "-" {
+                // Command output, not logging.
+                std::io::Write::write_all(&mut std::io::stdout(), schema.as_bytes())?;
+            } else {
+                std::fs::write(&out, schema + "\n")?;
+                std::io::Write::write_all(
+                    &mut std::io::stdout(),
+                    format!("wrote {}\n", out.display()).as_bytes(),
+                )?;
+            }
+            return Ok(());
+        }
+        Some(Command::Chat) => args.channel = vec!["cli".into()],
+        Some(Command::Run) | None => {}
+    }
     let cfg: Config<A::Config> = config::load(&args.config)?;
     // Flushes pending trace spans when dropped at the end of `run`.
     let _telemetry = agent_telemetry::init(&cfg.telemetry, DEFAULT_LOG_FILTER, &cfg.identity.id)?;
@@ -74,6 +136,24 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
             );
         }
     }
+    // Typos in the config would otherwise be silently ignored.
+    let unknown = check::unknown_keys(
+        &check::raw_config(&args.config).unwrap_or_default(),
+        &check::config_schema::<A>(),
+    );
+    for c in &unknown {
+        tracing::warn!(key = %c.name, hint = c.hint.as_deref().unwrap_or(""), "unknown config key (ignored)");
+    }
+    if cfg.runtime.strict_config && !unknown.is_empty() {
+        anyhow::bail!(
+            "unknown config keys (runtime.strict_config): {}; run `agent check` for details",
+            unknown
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
     let settings = cfg.settings();
     let identity: AgentIdentity = cfg.identity.into();
     let channels = build_channels(&cfg.channels, &args.channel, &identity)?;
@@ -85,6 +165,71 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
     tokio::spawn(shutdown_on_signal(shutdown.clone()));
 
     run_with::<A>(identity, cfg.agent, channels, settings, shutdown).await
+}
+
+/// Exit status of `check` / `doctor`.
+fn finish(ok: bool) -> anyhow::Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        anyhow::bail!("problems found (see above)")
+    }
+}
+
+/// `agent doctor`: offline checks, then each enabled channel connects, then the agent's live
+/// checks.
+async fn doctor<A: Agent>(args: &Args) -> Vec<agent_core::Check> {
+    use agent_core::Check;
+    let (mut checks, cfg) = check::check::<A>(&args.config, false).await;
+    let Some(cfg) = cfg else {
+        return checks;
+    };
+    if checks
+        .iter()
+        .any(|c| c.status == agent_core::CheckStatus::Error)
+    {
+        checks.push(Check::warning(
+            "doctor",
+            "skipped live checks: fix the errors first",
+        ));
+        return checks;
+    }
+    let identity: AgentIdentity = cfg.identity.clone().into();
+    match build_channels(&cfg.channels, &args.channel, &identity) {
+        Ok(channels) => {
+            for channel in channels.iter().filter(|c| c.id().as_str() != "cli") {
+                let name = format!("channels.{}", channel.id());
+                let result =
+                    tokio::time::timeout(std::time::Duration::from_secs(30), channel.connect())
+                        .await;
+                checks.push(match result {
+                    Ok(Ok(())) => Check::ok(&name, "connected"),
+                    Ok(Err(e)) => {
+                        let msg = e.to_string();
+                        let hint = if msg.contains("M_FORBIDDEN") || msg.contains("401") {
+                            "wrong user name, password or token"
+                        } else if msg.contains("connect")
+                            || msg.contains("dns")
+                            || msg.contains("resolve")
+                        {
+                            "server unreachable: check the URL and that it is running"
+                        } else {
+                            "see the message"
+                        };
+                        Check::error(&name, msg).hint(hint)
+                    }
+                    Err(_) => Check::error(&name, "no answer within 30 s")
+                        .hint("server unreachable or very slow"),
+                });
+            }
+        }
+        Err(e) => checks.push(Check::error("channels", format!("{e:#}"))),
+    }
+    // Live agent checks (model API, MCP servers) on a fresh copy of the config.
+    if let Ok(copy) = config::load::<A::Config>(&args.config) {
+        checks.extend(A::doctor(copy.agent, true).await);
+    }
+    checks
 }
 
 /// Load `.env` (or the file in `BASE_AGENT_ENV_FILE`) into the process environment.

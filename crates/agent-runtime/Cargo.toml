@@ -15,6 +15,7 @@ nats = ["dep:channel-nats"]
 mattermost = ["dep:channel-mattermost"]
 
 [dependencies]
+schemars.workspace = true
 agent-context.workspace = true
 agent-core.workspace = true
 agent-telemetry.workspace = true
