@@ -1,0 +1,98 @@
+# CI for base-agent and every fork of it (upstream-owned: forks inherit it unchanged).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  checks:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: clippy without optional features (core must not need channels/LLM)
+        run: cargo clippy -p agent-core -p agent-context -p agent-telemetry -p agent-runtime --no-default-features --all-targets -- -D warnings
+      - run: cargo test --workspace --all-features
+      - run: cargo test -p agent-core -p agent-context -p agent-telemetry -p agent-runtime --no-default-features
+      - name: shellcheck
+        run: shellcheck deploy/dev.sh scripts/*.sh
+      - name: rename script still produces a working agent
+        run: |
+          work=$(mktemp -d)
+          git ls-files -z | xargs -0 cp --parents -t "$work"
+          cd "$work"
+          scripts/new-agent.sh ci-test-agent --name "CI Test Agent"
+          grep -q 'id: ci-test-agent' config/agent.yaml
+          grep -q 'device_name: ci-test-agent' config/agent.yaml
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" BASE_AGENT__HTTP__ENABLED=false
+          cargo test -p agent
+          out=$(echo '!help' | cargo run -q -p agent)
+          grep -q 'CI Test Agent' <<<"$out" || { echo "$out"; exit 1; }
+
+  msrv:
+    name: MSRV (1.96)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.96
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --all-features
+        env:
+          RUSTUP_TOOLCHAIN: "1.96"
+
+  matrix-e2e:
+    name: Matrix E2EE end-to-end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: start Synapse + Element + NATS, then Mattermost
+        run: |
+          ./deploy/dev.sh up
+          ./deploy/dev.sh mattermost
+      - name: Matrix E2EE, agent tasks, LLM streaming (mock Claude), NATS, Mattermost, all channels
+        run: |
+          cargo test -p agent-runtime --test matrix_e2e -- --ignored --skip running_agent --nocapture
+          cargo test -p llm-agent --test matrix_e2e -- --ignored --nocapture
+          cargo test -p agent-runtime --test channels_e2e -- --ignored --nocapture
+      - name: Synapse logs on failure
+        if: failure()
+        run: docker compose -f deploy/docker-compose.yml --profile mattermost logs synapse nats mattermost | tail -300
+      - if: always()
+        run: ./deploy/dev.sh reset
+
+  docker:
+    name: agent image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile
+          push: false
+          tags: base-agent:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

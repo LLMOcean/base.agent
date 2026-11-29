@@ -1,0 +1,21 @@
+[package]
+name = "agent-mcp"
+description = "Optional MCP client for base-agent: MCP server tools as LLM tools."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent-llm.workspace = true
+async-trait.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tracing.workspace = true
+
+[lints]
+workspace = true

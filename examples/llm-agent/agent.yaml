@@ -1,0 +1,47 @@
+# Example LLM agent (Claude + MCP tools) on the local dev stack.
+#
+#   cargo build -p llm-agent                       # also builds target/debug/mcp-demo-server
+#   ./deploy/dev.sh up
+#   ANTHROPIC_API_KEY=... \
+#   BASE_AGENT__CHANNELS__MATRIX__PASSWORD=llm-agent-dev-password \
+#   BASE_AGENT__CHANNELS__MATRIX__STORE_PASSPHRASE=dev-store-passphrase \
+#     cargo run -p llm-agent -- --config examples/llm-agent/agent.yaml
+#
+# Then DM @llm-agent:localhost in Element (http://localhost:8088) as alice.
+
+identity:
+  id: llm-agent
+  name: Helper
+
+channels:
+  cli:
+    enabled: true
+  matrix:
+    enabled: true
+    homeserver: http://localhost:8018
+    user: "@llm-agent:localhost"
+    device_name: llm-agent
+    store_path: data/llm-agent/matrix
+    invite_allowlist: ["*:localhost"]
+    registry_room: "#agents:localhost"
+    create_registry_room: true
+
+http:
+  enabled: true
+  bind: 127.0.0.1:8091
+
+agent:
+  llm:
+    model: claude-opus-5-5
+    effort: medium            # low for quick chat, high for harder questions
+    max_tokens: 64000
+    fallbacks: true           # server-side refusal fallbacks (Claude API)
+    max_tool_rounds: 10
+    stream_edit_interval_ms: 1500
+    system_prompt: >-
+      You are {name}, a helpful assistant in a team chat. Answer concisely. Use the tools
+      when a question needs live data (e.g. order status); never invent tool results.
+  mcp:
+    servers:
+      - name: demo
+        command: target/debug/mcp-demo-server

@@ -1,0 +1,50 @@
+//! Core types and traits for `base-agent`.
+//!
+//! Handlers and middleware only ever see the channel-neutral types in this crate
+//! ([`Envelope`], [`TurnContext`], [`Reply`]); channel crates translate to and from them.
+//! This crate must never depend on a channel crate.
+
+pub mod a2a;
+pub mod access;
+mod agent;
+mod card;
+mod channel;
+mod context;
+mod error;
+pub mod guard;
+mod handler;
+mod middleware;
+mod router;
+mod types;
+
+pub use a2a::{AgentMessage, PeerAgent, TaskClient, TaskRequest, TaskState, TaskStatus};
+pub use agent::{Agent, InitContext};
+pub use card::{AgentCard, Skill};
+pub use channel::{Capabilities, ChannelAdapter};
+pub use context::{Command, TurnContext};
+pub use error::{Error, Result};
+pub use handler::{Handler, Ignore};
+pub use middleware::{Middleware, MiddlewareStack, Next};
+pub use router::Router;
+
+/// Timestamp type used in envelopes (UTC).
+pub type Timestamp = chrono::DateTime<chrono::Utc>;
+pub use access::{AccessConfig, AccessPolicy, ApprovalRule};
+pub use guard::{GuardDecision, OutboundGuard};
+pub use types::{
+    AgentIdentity, ChannelId, Content, ConversationId, Envelope, HistoryEntry, MessageId,
+    MessageKind, Outgoing, Reaction, Reply, Sender, ThreadId,
+};
+
+/// Everything an agent implementation usually needs.
+pub mod prelude {
+    pub use crate::{
+        Agent, AgentCard, AgentIdentity, Capabilities, ChannelAdapter, ChannelId, Command, Content,
+        ConversationId, Envelope, Error, Handler, HistoryEntry, Ignore, InitContext, MessageId,
+        MessageKind, Middleware, MiddlewareStack, Next, Outgoing, Reply, Result, Router, Sender,
+        Skill, ThreadId, TurnContext,
+    };
+    pub use crate::{AgentMessage, PeerAgent, TaskRequest, TaskState, TaskStatus};
+    pub use crate::{ApprovalRule, GuardDecision, OutboundGuard};
+    pub use async_trait::async_trait;
+}

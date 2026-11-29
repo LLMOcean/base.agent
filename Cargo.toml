@@ -1,0 +1,62 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "agent", "examples/*"]
+default-members = ["agent"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# Framework crates
+agent-context = { path = "crates/agent-context" }
+agent-core = { path = "crates/agent-core" }
+agent-llm = { path = "crates/agent-llm" }
+agent-mcp = { path = "crates/agent-mcp" }
+agent-runtime = { path = "crates/agent-runtime" }
+agent-telemetry = { path = "crates/agent-telemetry" }
+channel-cli = { path = "crates/channel-cli" }
+channel-matrix = { path = "crates/channel-matrix" }
+channel-mattermost = { path = "crates/channel-mattermost" }
+channel-nats = { path = "crates/channel-nats" }
+
+# Third party
+anyhow = "1"
+async-trait = "0.1"
+# aws-lc-rs, not ring: matrix-sdk already uses aws-lc-rs, and two rustls providers in one
+# binary make rustls refuse to pick a default (runtime panic on the first TLS connection).
+async-nats = { version = "0.53", default-features = false, features = ["aws-lc-rs", "jetstream", "kv", "server_2_10"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+clap = { version = "4", features = ["derive", "env"] }
+figment = { version = "0.10", features = ["yaml", "env"] }
+# Matrix: no `sqlite` feature on matrix-sdk (it would persist state/events); the crypto store
+# comes from matrix-sdk-sqlite with only `crypto-store` enabled.
+matrix-sdk = { version = "0.20", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "rustls-aws-lc-rs", "markdown"] }
+matrix-sdk-sqlite = { version = "0.20", default-features = false, features = ["crypto-store", "bundled"] }
+opentelemetry = "0.33"
+opentelemetry_sdk = { version = "0.33", features = ["trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
+prometheus-client = "0.26"
+rmcp = { version = "3.12", default-features = false }
+moka = { version = "0.12", features = ["sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "io-std", "io-util", "time"] }
+tokio-util = "0.7"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+tracing-opentelemetry = "0.34"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

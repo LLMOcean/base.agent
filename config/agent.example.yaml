@@ -1,0 +1,103 @@
+# Reference configuration for base-agent (upstream-owned; copy to agent.yaml).
+# Every key can be overridden with BASE_AGENT__<SECTION>__<KEY>, e.g.
+#   BASE_AGENT__IDENTITY__NAME="Echo"   BASE_AGENT__AGENT__PREFIX=">> "
+# Secrets (tokens, passwords) must come from environment variables, never this file.
+
+identity:
+  id: echo-agent           # stable agent id
+  name: Echo               # display name
+  user_ids: []             # the agent's own user ids on channels (loop protection, mentions)
+
+channels:
+  cli:
+    enabled: true          # chat with the agent on stdin/stdout
+  matrix:
+    enabled: false
+    homeserver: https://matrix.example.org
+    user: "@echo-agent:example.org"   # or just the localpart
+    device_name: base-agent           # also used to find the agent's old devices for cleanup
+    store_path: data/matrix           # crypto-only SQLite store (keys + device id, no messages)
+    # device_id: ABCDEFGHIJ           # only with access_token; password login creates/reuses one
+    invite_allowlist: []              # "@user:server", "*:server" or "*"; empty = reject invites
+    cross_signing: true               # sign the agent's device (needs password)
+    msgtype: text                     # text | notice
+    registry_room: "#agents:example.org"  # agent discovery (cards as room state); unset = off
+    create_registry_room: false       # create the room if missing (dev convenience)
+    sync_timeout_secs: 30
+    # Secrets via environment only:
+    #   BASE_AGENT__CHANNELS__MATRIX__PASSWORD          (or ..._ACCESS_TOKEN + device_id)
+    #   BASE_AGENT__CHANNELS__MATRIX__STORE_PASSPHRASE  (encrypts the crypto store; required)
+
+runtime:
+  queue_size: 256              # inbound queue shared by all channels (backpressure when full)
+  conversation_queue_size: 32  # per-conversation queue
+  max_concurrency: 32          # messages handled at once across all conversations
+  worker_idle_secs: 60         # idle conversation workers stop (restart on demand)
+  shutdown_timeout_secs: 10    # time allowed to finish in-flight work on shutdown
+
+# Built-in inbound filters (run before any handler). Own messages are always ignored.
+pipeline:
+  ignore_bots: true            # drop messages from senders marked as bots...
+  bot_allowlist: []            # ...except these user ids (e.g. peer agents)
+  ignore_edits: true
+  dedupe_ttl_secs: 600         # remember message ids this long to drop redeliveries
+  dedupe_capacity: 100000
+
+# Ephemeral conversation context: IN MEMORY ONLY, lost on restart, never persisted.
+# Handlers read it via `ctx.history()`.
+context:
+  max_messages: 20             # per conversation; 0 disables context
+  max_age_secs: 1800           # older messages dropped, idle conversations evicted
+  max_conversations: 10000
+
+  nats:
+    enabled: false
+    url: nats://localhost:4222        # comma-separated for a cluster
+    # name: echo-agent                # NATS name (default: identity.id); inbox = <prefix>.<name>.inbox
+    subject_prefix: agents
+    subscriptions: []                 # extra shared subjects (group conversations)
+    jetstream: false                  # durable inbox: messages wait while the agent is offline
+    stream: AGENT_INBOXES
+    registry_bucket: agent-cards      # KV bucket for discovery; unset = off
+    # token / user + password: BASE_AGENT__CHANNELS__NATS__TOKEN, ..._USER, ..._PASSWORD
+  mattermost:
+    enabled: false
+    url: https://chat.example.org
+    reply_in_thread: true             # in channels, answer in a thread
+    # token (bot personal access token): BASE_AGENT__CHANNELS__MATTERMOST__TOKEN
+
+# Operational HTTP endpoints: /healthz, /readyz, /metrics, /.well-known/agent-card.json
+http:
+  enabled: true
+  bind: 127.0.0.1:8090         # 0.0.0.0:8090 in containers (set by the Docker image)
+
+telemetry:
+  log_format: text             # text | json
+  # log_filter: info,channel_matrix=debug   # RUST_LOG takes precedence
+  # otlp_endpoint: http://localhost:4318    # OTLP/HTTP traces; or OTEL_EXPORTER_OTLP_ENDPOINT
+  # service_name: echo-agent                # defaults to identity.id
+  # trace_filter: info,my_crate=debug       # exported spans; default drops matrix-sdk/ruma internals
+
+# Who may do what. Patterns: "@user:server", "*:server", "*", or "channel/<id>" (e.g.
+# "nats/alice", "mattermost/<user id>"). Requirement lists name roles ("*" = anyone).
+access:
+  roles:
+    admin: []                  # e.g. ["@you:example.org", "mattermost/8xk3…"]
+  default_roles: [user]        # everyone has these; [] = only listed users have roles
+  chat: []                     # roles allowed to chat (DMs/mentions); [] = anyone
+  commands: {}                 # e.g. { restart: [admin] }
+  skills: {}                   # task skill -> roles of callers, e.g. { deploy: [agents] }
+  approvals: {}                # e.g. { deploy: { approvers: [admin], timeout_secs: 600 } }
+  deny_message: "Sorry, you're not allowed to do that."
+
+# Built-in guardrails.
+guardrails:
+  max_input_chars: 20000       # longer messages / task inputs are refused; 0 = off
+  block_inbound: []            # regexes; matching messages are refused
+  redact_secrets: true         # API keys, tokens, private keys -> [redacted] in everything sent
+  redact_outbound: []          # extra regexes to redact
+  blocked_message: "Sorry, I can't process that message."
+
+# Agent-specific settings, deserialized into the agent's `Config` type.
+agent:
+  prefix: ""

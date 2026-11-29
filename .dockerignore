@@ -1,0 +1,8 @@
+target
+data
+.git
+.env
+.env.*
+# The image's Rust version is set by the Dockerfile's RUST_IMAGE; don't let rustup
+# download a different toolchain during the build.
+rust-toolchain.toml

@@ -1,0 +1,332 @@
+//! [`LlmHandler`]: answer messages (and tasks) with the model, streaming into the chat.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use agent_core::prelude::*;
+use async_trait::async_trait;
+use serde_json::{Value, json};
+
+use crate::chat::{ChatSink, NullSink, run_chat};
+use crate::{LlmConfig, LlmProvider, ToolSet};
+
+const ERROR_TEXT: &str = "Sorry, I couldn't answer that right now.";
+
+/// Answers with the model. Register it as the mention/DM route, a command (`!ask …` answers
+/// the arguments), or a task skill (answers `input.text`).
+#[derive(Clone)]
+pub struct LlmHandler {
+    provider: Arc<dyn LlmProvider>,
+    tools: ToolSet,
+    system_prompt: String,
+    max_tool_rounds: u32,
+    edit_interval: Duration,
+}
+
+impl LlmHandler {
+    pub fn new(provider: Arc<dyn LlmProvider>, tools: ToolSet, config: &LlmConfig) -> Self {
+        Self {
+            provider,
+            tools,
+            system_prompt: config.system_prompt.clone(),
+            max_tool_rounds: config.max_tool_rounds,
+            edit_interval: Duration::from_millis(config.stream_edit_interval_ms),
+        }
+    }
+
+    fn system(&self, ctx: &TurnContext) -> String {
+        self.system_prompt.replace("{name}", &ctx.agent().name)
+    }
+}
+
+#[async_trait]
+impl Handler for LlmHandler {
+    async fn handle(&self, ctx: &mut TurnContext, msg: &Envelope) -> Result<Reply> {
+        let ctx: &TurnContext = ctx;
+        let (input, is_task) = match (&ctx.task, &ctx.command) {
+            (Some(task), _) => (
+                task.input["text"].as_str().unwrap_or_default().to_owned(),
+                true,
+            ),
+            (None, Some(cmd)) => (cmd.args.clone(), false),
+            (None, None) => (msg.content.text.clone(), false),
+        };
+        if input.trim().is_empty() {
+            return Ok(Reply::text("What would you like to know?"));
+        }
+        let messages = if is_task {
+            // Tasks are self-contained: no chat history.
+            vec![json!({ "role": "user", "content": input })]
+        } else {
+            build_messages(ctx.history(), msg, &input)
+        };
+        let system = self.system(ctx);
+
+        // Tasks and channels without edits: one reply at the end.
+        if is_task || !ctx.capabilities().edits {
+            let _ = ctx.typing(msg, true).await;
+            let result = run_chat(
+                self.provider.as_ref(),
+                &self.tools,
+                &system,
+                messages,
+                self.max_tool_rounds,
+                &mut NullSink,
+            )
+            .await;
+            let _ = ctx.typing(msg, false).await;
+            return match result {
+                Ok(outcome) => Ok(Reply::Message(Content::markdown(
+                    outcome.text.clone(),
+                    outcome.text,
+                ))),
+                Err(e) if is_task => Err(Error::handler(format!("llm: {e}"))),
+                Err(e) => {
+                    tracing::warn!(error = %e, "llm request failed");
+                    Ok(Reply::text(ERROR_TEXT))
+                }
+            };
+        }
+
+        // Streaming: one message, edited as the answer grows.
+        let _ = ctx.typing(msg, true).await;
+        let mut sink = StreamingSink {
+            ctx,
+            msg,
+            interval: self.edit_interval,
+            message: None,
+            last_edit: Instant::now(),
+            last_shown: String::new(),
+        };
+        let result = run_chat(
+            self.provider.as_ref(),
+            &self.tools,
+            &system,
+            messages,
+            self.max_tool_rounds,
+            &mut sink,
+        )
+        .await;
+        let _ = ctx.typing(msg, false).await;
+        let text = match result {
+            Ok(outcome) => outcome.text,
+            Err(e) => {
+                tracing::warn!(error = %e, "llm request failed");
+                match sink.last_answer() {
+                    Some(partial) => format!("{partial}\n\n_{ERROR_TEXT}_"),
+                    None => ERROR_TEXT.to_owned(),
+                }
+            }
+        };
+        sink.finish(&text).await?;
+        Ok(Reply::None)
+    }
+}
+
+/// Streams the answer into one chat message: send on first text, then edit at most once per
+/// `interval`, and a final edit with the complete text.
+struct StreamingSink<'a> {
+    ctx: &'a TurnContext,
+    msg: &'a Envelope,
+    interval: Duration,
+    message: Option<MessageId>,
+    last_edit: Instant,
+    /// What the chat currently shows.
+    last_shown: String,
+}
+
+impl StreamingSink<'_> {
+    fn last_answer(&self) -> Option<&str> {
+        (!self.last_shown.is_empty()).then_some(self.last_shown.as_str())
+    }
+
+    async fn show(&mut self, text: &str, force: bool) -> Result<()> {
+        if text == self.last_shown || text.trim().is_empty() {
+            return Ok(());
+        }
+        let content = Content::markdown(text, text);
+        match &self.message {
+            None => {
+                let id = self.ctx.send_reply(self.msg, content).await?;
+                self.message = Some(id);
+            }
+            Some(id) => {
+                if !force && self.last_edit.elapsed() < self.interval {
+                    return Ok(());
+                }
+                let id = id.clone();
+                self.ctx
+                    .edit(&id, Outgoing::reply_to(self.msg, content))
+                    .await?;
+            }
+        }
+        self.last_edit = Instant::now();
+        self.last_shown = text.to_owned();
+        Ok(())
+    }
+
+    async fn finish(&mut self, text: &str) -> Result<()> {
+        self.show(text, true).await
+    }
+}
+
+#[async_trait]
+impl ChatSink for StreamingSink<'_> {
+    async fn update(&mut self, text: &str) {
+        if let Err(e) = self.show(text, false).await {
+            tracing::warn!(error = %e, "streaming update failed");
+        }
+    }
+
+    async fn status(&mut self, text: &str, status: Option<&str>) {
+        let shown = match status {
+            Some(s) if text.is_empty() => format!("_{s}_"),
+            Some(s) => format!("{text}\n\n_{s}_"),
+            None => text.to_owned(),
+        };
+        if let Err(e) = self.show(&shown, true).await {
+            tracing::warn!(error = %e, "streaming status failed");
+        }
+    }
+}
+
+/// Conversation for the model: recent history (same thread) as alternating user/assistant
+/// text, then the current message. In group conversations user turns are prefixed with the
+/// sender's name so the model can tell people apart.
+pub fn build_messages(history: &[HistoryEntry], msg: &Envelope, input: &str) -> Vec<Value> {
+    let group = !msg.direct;
+    let name = |sender: &Sender| {
+        sender
+            .display_name
+            .clone()
+            .unwrap_or_else(|| sender.id.clone())
+    };
+    let in_thread = |e: &HistoryEntry| match &msg.thread {
+        Some(root) => e.thread.as_ref() == Some(root) || e.id.as_str() == root.as_str(),
+        None => e.thread.is_none(),
+    };
+
+    let mut turns: Vec<(&'static str, String)> = Vec::new();
+    let mut push = |role: &'static str, text: String| match turns.last_mut() {
+        Some((last, prev)) if *last == role => {
+            prev.push_str("\n\n");
+            prev.push_str(&text);
+        }
+        _ => turns.push((role, text)),
+    };
+    for e in history.iter().filter(|e| in_thread(e)) {
+        if e.text.trim().is_empty() {
+            continue;
+        }
+        if e.from_agent {
+            push("assistant", e.text.clone());
+        } else if group {
+            push("user", format!("{}: {}", name(&e.sender), e.text));
+        } else {
+            push("user", e.text.clone());
+        }
+    }
+    let current = if group {
+        format!("{}: {input}", name(&msg.sender))
+    } else {
+        input.to_owned()
+    };
+    push("user", current);
+
+    // The conversation must start with a user turn.
+    let start = turns.iter().position(|(r, _)| *r == "user").unwrap_or(0);
+    turns[start..]
+        .iter()
+        .map(|(role, text)| json!({ "role": role, "content": text }))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sender(id: &str, name: Option<&str>) -> Sender {
+        Sender {
+            id: id.into(),
+            display_name: name.map(Into::into),
+            is_bot: false,
+        }
+    }
+
+    fn user(id: &str, who: &str, text: &str) -> HistoryEntry {
+        HistoryEntry::inbound(&Envelope::new(
+            id,
+            "mem",
+            "c",
+            sender(who, None),
+            Content::text(text),
+        ))
+    }
+
+    fn agent(id: &str, text: &str) -> HistoryEntry {
+        let me = AgentIdentity {
+            id: "a".into(),
+            name: "A".into(),
+            user_ids: vec!["@a:x".into()],
+        };
+        HistoryEntry::outbound(&me, id.into(), &Outgoing::new("c", Content::text(text)))
+    }
+
+    fn current(text: &str, direct: bool) -> Envelope {
+        Envelope::new(
+            "now",
+            "mem",
+            "c",
+            sender("@bob:x", Some("Bob")),
+            Content::text(text),
+        )
+        .direct(direct)
+    }
+
+    #[test]
+    fn direct_history_alternates_without_names() {
+        let history = vec![
+            agent("0", "stale greeting"),
+            user("1", "@bob:x", "hi"),
+            agent("2", "hello!"),
+        ];
+        let msgs = build_messages(&history, &current("how are you?", true), "how are you?");
+        assert_eq!(
+            msgs,
+            vec![
+                json!({"role": "user", "content": "hi"}),
+                json!({"role": "assistant", "content": "hello!"}),
+                json!({"role": "user", "content": "how are you?"}),
+            ],
+            "leading assistant turns are dropped"
+        );
+    }
+
+    #[test]
+    fn group_history_names_speakers_and_merges_turns() {
+        let history = vec![
+            user("1", "@alice:x", "lunch?"),
+            user("2", "@carol:x", "sure"),
+        ];
+        let msgs = build_messages(&history, &current("@a what's good?", false), "what's good?");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(
+            msgs[0]["content"],
+            "@alice:x: lunch?\n\n@carol:x: sure\n\nBob: what's good?"
+        );
+    }
+
+    #[test]
+    fn threads_only_see_their_own_messages() {
+        let mut in_thread = user("2", "@alice:x", "in thread");
+        in_thread.thread = Some("root".into());
+        let history = vec![
+            user("root", "@alice:x", "root msg"),
+            user("1", "@alice:x", "elsewhere"),
+            in_thread,
+        ];
+        let msg = current("reply", true).in_thread("root");
+        let text = build_messages(&history, &msg, "reply")[0]["content"].clone();
+        assert_eq!(text, "root msg\n\nin thread\n\nreply");
+    }
+}

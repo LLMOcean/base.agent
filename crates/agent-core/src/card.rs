@@ -1,0 +1,46 @@
+use serde::{Deserialize, Serialize};
+
+/// Self-description of an agent, shaped after the A2A agent card. Published as a Matrix state
+/// event and at `/.well-known/agent-card.json` (later milestones).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentCard {
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    #[serde(default)]
+    pub skills: Vec<Skill>,
+}
+
+/// One thing the agent can do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skill {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// Example inputs, e.g. `!echo hello`.
+    #[serde(default)]
+    pub examples: Vec<String>,
+}
+
+impl Skill {
+    /// A skill with no examples.
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            description: description.into(),
+            examples: Vec::new(),
+        }
+    }
+
+    /// Add an example input.
+    #[must_use]
+    pub fn example(mut self, example: impl Into<String>) -> Self {
+        self.examples.push(example.into());
+        self
+    }
+}

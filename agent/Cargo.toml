@@ -1,0 +1,23 @@
+# FORK-OWNED: this crate is your agent. Rename it with scripts/new-agent.sh after forking.
+[package]
+name = "agent"
+description = "Echo agent: the default example agent shipped with base-agent."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent-core.workspace = true
+agent-runtime.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+channel-cli.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true
