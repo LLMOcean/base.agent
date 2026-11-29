@@ -7,7 +7,9 @@ Instructions for coding assistants: AGENTS.md (repository rules, zones, commands
 Skills: .agents/skills/*/SKILL.md (same files in .claude/skills/).
 
 ## Docs
+- [Getting started](docs/GETTING_STARTED.md): first agent in 10 minutes
 - [Forking and renaming](docs/FORKING.md): create a new agent, stay in sync with upstream
+- [Deploying](docs/DEPLOY.md): Docker Compose, images, monitoring
 - [LLM agents](docs/LLM.md): config, tools, knowledge, web/HTTP tools, files, safety, multi-agent, evals, metrics
 - [Agent protocol](docs/PROTOCOL.md): agent cards, tasks, channel bindings
 - [Design](docs/PLAN.md): architecture and milestones
@@ -18,4 +20,5 @@ Skills: .agents/skills/*/SKILL.md (same files in .claude/skills/).
 - `cargo run -q -p agent -- doctor --json`: also logins, model key, MCP servers
 - `cargo run -q -p agent -- schema`: config/agent.schema.json for editors
 - `cargo run -q -p agent -- chat`: chat in the terminal
+- `cargo run -q -p agent -- dev`: browser playground at http://127.0.0.1:8099 (turn inspector, approvals), restarts on changes
 - `cargo test -p agent`: tests and eval scenarios (mock model)

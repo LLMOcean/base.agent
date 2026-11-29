@@ -43,6 +43,8 @@ struct Shared {
     tasks: Arc<TaskBroker>,
     approvals: Arc<ApprovalBroker>,
     guards: Vec<Arc<dyn agent_core::OutboundGuard>>,
+    channels: Arc<HashMap<ChannelId, Arc<dyn ChannelAdapter>>>,
+    reminders: Option<Arc<agent_core::Reminders>>,
 }
 
 /// Run an agent on the given channels until `shutdown` is cancelled or all channels finish.
@@ -106,6 +108,8 @@ where
         http: http_cfg,
         access,
         guardrails,
+        schedules,
+        reminders,
     } = settings;
 
     // HTTP first, so liveness and metrics are available while channels connect.
@@ -143,6 +147,16 @@ where
 
     let mut router = Router::new();
     agent.routes(&mut router);
+    // Built-in reminder commands, unless the agent has its own.
+    let reminder_store = reminders.store();
+    if reminder_store.is_some() {
+        if !router.command_names().contains(&"remind") {
+            router.command("remind", crate::schedule::RemindCommand);
+        }
+        if !router.command_names().contains(&"reminders") {
+            router.command("reminders", crate::schedule::RemindersCommand);
+        }
+    }
     let access_policy = agent_core::AccessPolicy::new(access.clone());
     router.set_access(access);
     // Built-in guardrails first, then the agent's own middleware and guards.
@@ -153,6 +167,8 @@ where
 
     let registry: HashMap<ChannelId, Arc<dyn ChannelAdapter>> =
         channels.iter().map(|c| (c.id(), Arc::clone(c))).collect();
+    let schedules =
+        crate::schedule::parse(&schedules, &registry.keys().cloned().collect::<Vec<_>>())?;
 
     let card_value = card_json(&card, &identity, &channels);
     // Make the agent discoverable (Matrix: registry room). Not fatal: the agent still works.
@@ -183,6 +199,8 @@ where
         tasks: TaskBroker::new(registry.clone()),
         approvals: ApprovalBroker::new(access_policy, registry.clone()),
         guards,
+        channels: Arc::new(registry.clone()),
+        reminders: reminder_store,
     });
 
     // Channels → inbound queue.
@@ -210,6 +228,10 @@ where
                 }
             }
         });
+    }
+    // Schedules feed the same queue (they stop with the agent).
+    for schedule in schedules {
+        tokio::spawn(schedule.run(tx.clone(), shutdown.child_token()));
     }
     drop(tx); // the dispatcher ends once every channel has dropped its sender
 
@@ -484,7 +506,8 @@ async fn process(
         let started = Instant::now();
 
         let history = shared.context.recent(key);
-        if env.kind != MessageKind::Reaction {
+        // Reactions and system events aren't conversation.
+        if !matches!(env.kind, MessageKind::Reaction | MessageKind::Event) {
             shared.context.push(key, HistoryEntry::inbound(&env));
         }
 
@@ -493,7 +516,11 @@ async fn process(
             .with_history(history)
             .with_tasks(tasks)
             .with_approvals(Arc::clone(&shared.approvals) as _)
+            .with_channels(Arc::clone(&shared.channels))
             .with_guards(shared.guards.clone());
+        if let Some(r) = &shared.reminders {
+            ctx = ctx.with_reminders(Arc::clone(r));
+        }
         let task = match AgentMessage::from_content(&env.content) {
             Some(AgentMessage::Task(task)) => Some(task),
             _ => None,

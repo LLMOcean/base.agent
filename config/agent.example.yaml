@@ -11,6 +11,9 @@ identity:
 channels:
   cli:
     enabled: true          # chat with the agent on stdin/stdout
+  dev:
+    enabled: false         # browser playground (`agent dev` turns it on); loopback only
+    bind: 127.0.0.1:8099
   matrix:
     enabled: false
     homeserver: https://matrix.example.org
@@ -97,6 +100,22 @@ guardrails:
   redact_secrets: true         # API keys, tokens, private keys -> [redacted] in everything sent
   redact_outbound: []          # extra regexes to redact
   blocked_message: "Sorry, I can't process that message."
+
+# Scheduled events: each fires an `Event` envelope routed with `Router::event("<id>", ..)`
+# (LLM agents: `agent.events.<id>: "<prompt with {payload}>"`); replies go to `conversation`.
+schedules: []
+#  - id: daily-digest
+#    cron: "0 9 * * MON-FRI"    # [seconds] minute hour day month weekday
+#    timezone: Europe/Berlin    # IANA name, default UTC
+#    channel: matrix
+#    conversation: "!roomid:example.org"
+
+# `!remind in <time> <text>` / `!reminders [cancel <id>]`, plus the LLM `set_reminder` tool.
+# Kept in memory only (lost on restart).
+reminders:
+  enabled: false
+  max_per_user: 10
+  max_hours: 168               # how far ahead reminders may be set
 
 # Agent-specific settings, deserialized into the agent's `Config` type.
 agent:

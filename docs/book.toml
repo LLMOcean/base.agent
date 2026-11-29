@@ -1,0 +1,13 @@
+[book]
+title = "base-agent"
+description = "A Rust template for messaging agents (Matrix, Mattermost, NATS), with or without an LLM."
+language = "en"
+src = "."
+
+[build]
+build-dir = "../target/book"
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/LLMOcean/base.agent"
+edit-url-template = "https://github.com/LLMOcean/base.agent/edit/main/docs/{path}"

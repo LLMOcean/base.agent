@@ -6,6 +6,10 @@ workflow steps. Start a fork with `scripts/new-agent.sh <id> --llm`, or from a c
 `--template support` (knowledge + shop API + approved refunds), `research` (web search, fetch,
 sub-agent), `ops` (role-restricted API tools, approved restarts) or `triage` (a Rust workflow).
 
+Try it with `cargo run -q -p agent -- dev`: a browser playground (http://127.0.0.1:8099) where
+you chat as any user, approve tool calls with buttons, and see every turn's model calls, tool
+calls, tokens and latency; it restarts when you change the config or `agent/assets/`.
+
 Before you finish any change: `cargo run -q -p agent -- check` (typos, secrets, files),
 `cargo test -p agent` (`TestAgent` tests and evals). Coding assistants find step-by-step skills
 in `.agents/skills/` and `.claude/skills/`.

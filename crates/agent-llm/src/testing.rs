@@ -500,6 +500,7 @@ pub struct TestAgent<E: LlmExtension = NoExtension> {
     config: LlmAgentConfig<E::Config>,
     replies: Vec<MockReply>,
     roles: std::collections::BTreeMap<String, Vec<String>>,
+    reminders: bool,
 }
 
 impl<E: LlmExtension> TestAgent<E> {
@@ -508,6 +509,7 @@ impl<E: LlmExtension> TestAgent<E> {
             config,
             replies: Vec::new(),
             roles: Default::default(),
+            reminders: false,
         }
     }
 
@@ -535,6 +537,13 @@ impl<E: LlmExtension> TestAgent<E> {
         self
     }
 
+    /// Turn reminders on (as `reminders.enabled: true` would): `!remind` and `set_reminder`.
+    #[must_use]
+    pub fn reminders(mut self) -> Self {
+        self.reminders = true;
+        self
+    }
+
     /// Start the agent.
     pub async fn start(self) -> RunningTestAgent {
         let mock = Arc::new(MockProvider::new(self.replies));
@@ -548,6 +557,7 @@ impl<E: LlmExtension> TestAgent<E> {
             .unwrap_or_else(|e| panic!("building the agent: {e}"));
         let mut settings = agent_runtime::Settings::default();
         settings.access.roles = self.roles;
+        settings.reminders.enabled = self.reminders;
         let (channel, handle) = channel_cli::MemoryChannel::new("test");
         let stop = CancellationToken::new();
         let token = stop.clone();
@@ -648,7 +658,8 @@ impl RunningTestAgent {
         .direct(true)
     }
 
-    async fn next_message(&mut self) -> String {
+    /// The next message the agent sends (e.g. a reminder firing later).
+    pub async fn next_message(&mut self) -> String {
         tokio::time::timeout(Duration::from_secs(15), self.handle.recv())
             .await
             .expect("no message from the agent within 15 s")
@@ -661,6 +672,19 @@ impl RunningTestAgent {
     /// remembered (see [`approve`](Self::approve)) and returned as the reply.
     pub async fn say(&mut self, text: &str) -> TestTurn {
         self.send(Content::text(text)).await
+    }
+
+    /// Fire the system event `name` (as a schedule or webhook would) in the current user's
+    /// conversation; wait for the answer.
+    pub async fn event(&mut self, name: &str, payload: serde_json::Value) -> TestTurn {
+        let (requests_before, responses_before) =
+            (self.mock.requests().len(), self.mock.responses().len());
+        let env = self
+            .envelope(Content::text(format!("[event {name}]")))
+            .with_event(name, payload);
+        self.handle.inject(env).await;
+        let reply = self.read_reply().await;
+        self.turn(reply, requests_before, responses_before)
     }
 
     /// Send any content (e.g. with attachments); wait for the answer.

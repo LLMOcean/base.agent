@@ -28,6 +28,7 @@ pub struct Router {
     tasks: HashMap<String, Arc<dyn Handler>>,
     mention: Option<Arc<dyn Handler>>,
     fallback: Option<Arc<dyn Handler>>,
+    events: HashMap<String, Arc<dyn Handler>>,
     policy: AccessPolicy,
     command_roles: HashMap<String, Vec<String>>,
     skill_roles: HashMap<String, Vec<String>>,
@@ -62,6 +63,7 @@ impl Router {
             tasks: HashMap::new(),
             mention: None,
             fallback: None,
+            events: HashMap::new(),
             policy: AccessPolicy::default(),
             command_roles: HashMap::new(),
             skill_roles: HashMap::new(),
@@ -134,6 +136,20 @@ impl Router {
     /// Skills with a task handler, sorted.
     pub fn task_names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = self.tasks.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Handler for the system event `name` (a schedule ID or webhook name). Events never reach
+    /// chat handlers.
+    pub fn event(&mut self, name: &str, handler: impl Handler + 'static) -> &mut Self {
+        self.events.insert(name.to_owned(), Arc::new(handler));
+        self
+    }
+
+    /// Registered event names.
+    pub fn event_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.events.keys().map(String::as_str).collect();
         names.sort_unstable();
         names
     }
@@ -364,6 +380,22 @@ impl Handler for Router {
                     false,
                 )
                 .await;
+        }
+
+        // Events go to their route only.
+        if msg.kind == MessageKind::Event {
+            let name = msg
+                .event
+                .as_ref()
+                .map(|e| e.name.as_str())
+                .unwrap_or_default();
+            return match self.events.get(name) {
+                Some(handler) => handler.handle(ctx, msg).await,
+                None => {
+                    tracing::debug!(event = name, "no route for event");
+                    Ok(Reply::None)
+                }
+            };
         }
 
         // Tasks only go to task routes, never to chat handlers.

@@ -12,9 +12,11 @@
 mod approvals;
 mod check;
 pub mod config;
+mod dev;
 mod guardrails;
 mod http;
 mod runtime;
+mod schedule;
 mod tasks;
 pub mod testing;
 
@@ -27,9 +29,10 @@ use tokio_util::sync::CancellationToken;
 
 pub use config::{Config, Settings};
 pub use runtime::{run_built, run_with};
+pub use schedule::{RemindersConfig, ScheduleConfig};
 
 /// Command-line arguments shared by every agent binary.
-#[derive(Debug, Parser)]
+#[derive(Debug, Clone, Parser)]
 #[command(about = "base-agent process")]
 pub struct Args {
     /// Path to the YAML config file.
@@ -51,7 +54,7 @@ pub struct Args {
 }
 
 /// Subcommands (default: `run`).
-#[derive(Debug, clap::Subcommand)]
+#[derive(Debug, Clone, clap::Subcommand)]
 pub enum Command {
     /// Run the agent.
     Run,
@@ -79,6 +82,13 @@ pub enum Command {
     },
     /// Chat with the agent in the terminal (only the CLI channel).
     Chat,
+    /// Development mode: the browser playground (`channels.dev`, default
+    /// http://127.0.0.1:8099) and a restart whenever the config, `.env` or `agent/assets` change.
+    Dev {
+        /// Don't restart on changes.
+        #[arg(long)]
+        no_watch: bool,
+    },
 }
 
 /// Parse arguments, load config, start channels and run until shutdown (Ctrl-C / SIGTERM,
@@ -87,6 +97,7 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
     // First, so `.env` can provide everything below (config path, secrets, RUST_LOG, API keys).
     let env_file = load_env_file()?;
     let mut args = Args::parse();
+    let mut watch = false;
     match args.command.take() {
         Some(Command::Check { json, strict }) => {
             let (checks, _) = check::check::<A>(&args.config, false).await;
@@ -111,6 +122,10 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
             return Ok(());
         }
         Some(Command::Chat) => args.channel = vec!["cli".into()],
+        Some(Command::Dev { no_watch }) => {
+            args.channel = vec!["dev".into()];
+            watch = !no_watch;
+        }
         Some(Command::Run) | None => {}
     }
     let cfg: Config<A::Config> = config::load(&args.config)?;
@@ -136,6 +151,64 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
             );
         }
     }
+    let shutdown = CancellationToken::new();
+    tokio::spawn(shutdown_on_signal(shutdown.clone()));
+    if !watch {
+        return run_once::<A>(cfg, &args, shutdown).await;
+    }
+
+    // `agent dev`: restart in-process when the config, `.env` or agent/assets change.
+    let watched = watched_files(&args.config);
+    let mut cfg = Some(cfg);
+    loop {
+        let cfg_now = match cfg.take() {
+            Some(c) => c,
+            None => match config::load::<A::Config>(&args.config) {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::error!(error = %format!("{e:#}"), "config error; fix it and save again");
+                    wait_for_change(&watched, &shutdown).await;
+                    if shutdown.is_cancelled() {
+                        return Ok(());
+                    }
+                    continue;
+                }
+            },
+        };
+        let child = shutdown.child_token();
+        let args_now = args.clone();
+        let token = child.clone();
+        let mut task = tokio::spawn(async move { run_once::<A>(cfg_now, &args_now, token).await });
+        tokio::select! {
+            () = shutdown.cancelled() => {
+                let _ = task.await;
+                return Ok(());
+            }
+            result = &mut task => {
+                // The agent stopped on its own (e.g. init failed): wait for a fix.
+                if let Ok(Err(e)) = result {
+                    tracing::error!(error = %format!("{e:#}"), "agent stopped; fix it and save again");
+                }
+                wait_for_change(&watched, &shutdown).await;
+                if shutdown.is_cancelled() {
+                    return Ok(());
+                }
+            }
+            () = wait_for_change(&watched, &shutdown) => {
+                tracing::info!("change detected; restarting the agent");
+                child.cancel();
+                let _ = task.await;
+            }
+        }
+    }
+}
+
+/// One run of the agent with `cfg` until `shutdown`.
+async fn run_once<A: Agent>(
+    cfg: Config<A::Config>,
+    args: &Args,
+    shutdown: CancellationToken,
+) -> anyhow::Result<()> {
     // Typos in the config would otherwise be silently ignored.
     let unknown = check::unknown_keys(
         &check::raw_config(&args.config).unwrap_or_default(),
@@ -154,17 +227,57 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
                 .join(", ")
         );
     }
-    let settings = cfg.settings();
+    let mut settings = cfg.settings();
+    if args.channel == ["dev"] {
+        // `agent dev`: the playground is the UI; don't clash with another agent's HTTP port.
+        settings.http.enabled = false;
+    }
     let identity: AgentIdentity = cfg.identity.into();
     let channels = build_channels(&cfg.channels, &args.channel, &identity)?;
     if channels.is_empty() {
         anyhow::bail!("no channels enabled");
     }
-
-    let shutdown = CancellationToken::new();
-    tokio::spawn(shutdown_on_signal(shutdown.clone()));
-
     run_with::<A>(identity, cfg.agent, channels, settings, shutdown).await
+}
+
+/// Files `agent dev` watches: the config, `.env` and everything under `agent/assets`.
+fn watched_files(config: &std::path::Path) -> Vec<PathBuf> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    let mut files = vec![config.to_path_buf(), PathBuf::from(".env")];
+    walk(std::path::Path::new("agent/assets"), &mut files);
+    files
+}
+
+fn snapshot(files: &[PathBuf]) -> Vec<Option<std::time::SystemTime>> {
+    files
+        .iter()
+        .map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok())
+        .collect()
+}
+
+/// Resolve when a watched file changes (polled every second) or on shutdown.
+async fn wait_for_change(files: &[PathBuf], shutdown: &CancellationToken) {
+    let before = snapshot(files);
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+        }
+        if snapshot(files) != before {
+            return;
+        }
+    }
 }
 
 /// Exit status of `check` / `doctor`.
@@ -318,7 +431,7 @@ fn build_channels(
     only: &[String],
     identity: &AgentIdentity,
 ) -> anyhow::Result<Vec<Arc<dyn ChannelAdapter>>> {
-    const KNOWN: &[&str] = &["cli", "matrix", "nats", "mattermost"];
+    const KNOWN: &[&str] = &["cli", "dev", "matrix", "nats", "mattermost"];
     if let Some(unknown) = only.iter().find(|c| !KNOWN.contains(&c.as_str())) {
         anyhow::bail!("unknown channel `{unknown}` (known: {})", KNOWN.join(", "));
     }
@@ -340,6 +453,10 @@ fn build_channels(
         )));
         #[cfg(not(feature = "cli"))]
         anyhow::bail!("channel `cli` requested but the `cli` feature is disabled");
+    }
+
+    if wanted("dev", cfg.dev.enabled) {
+        channels.push(dev::channel(&cfg.dev)?);
     }
 
     if wanted("matrix", matrix_enabled(cfg)) {

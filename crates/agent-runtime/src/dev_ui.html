@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent playground</title>
+<style>
+  :root { --bg:#f7f7f8; --panel:#fff; --text:#1d1d1f; --muted:#6b6b73; --line:#e3e3e8;
+          --me:#dbeafe; --agent:#fff; --accent:#2563eb; --warn:#b45309; --err:#b91c1c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#141416; --panel:#1c1c1f; --text:#ececf1; --muted:#9a9aa3; --line:#2c2c31;
+            --me:#1e3a5f; --agent:#232327; --accent:#60a5fa; --warn:#f59e0b; --err:#f87171; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text);
+         display:grid; grid-template-columns: minmax(0,1fr) 360px; height:100vh; }
+  @media (max-width: 860px) { body { grid-template-columns: 1fr; grid-template-rows: 1fr 40vh; } }
+  header { display:flex; gap:8px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); }
+  header b { margin-right:auto; }
+  input, button { font:inherit; color:inherit; }
+  input { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:6px 12px; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--text); border:1px solid var(--line); }
+  #chat { display:flex; flex-direction:column; min-height:0; }
+  #log { flex:1; overflow:auto; padding:14px; display:flex; flex-direction:column; gap:8px; }
+  .msg { max-width:80%; padding:8px 11px; border-radius:10px; background:var(--agent);
+         border:1px solid var(--line); white-space:pre-wrap; overflow-wrap:anywhere; }
+  .me { align-self:flex-end; background:var(--me); }
+  .who { font-size:11px; color:var(--muted); margin-bottom:2px; }
+  .approve { display:flex; gap:6px; margin-top:6px; }
+  form { display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--line); }
+  form input { flex:1; }
+  #typing { color:var(--muted); font-size:12px; padding:0 14px; height:16px; }
+  aside { border-left:1px solid var(--line); background:var(--panel); overflow:auto; padding:10px 14px; }
+  aside h2 { font-size:13px; margin:4px 0 8px; color:var(--muted); font-weight:600; }
+  .turn { border:1px solid var(--line); border-radius:8px; padding:8px; margin-bottom:8px; }
+  .turn .head { display:flex; justify-content:space-between; font-size:12px; color:var(--muted); }
+  .step { font-size:12px; display:flex; justify-content:space-between; gap:8px; padding:2px 0; }
+  .step .k { color:var(--muted); width:40px; flex:none; }
+  .step .n { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .error { color:var(--err); }
+  code { font:12px ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<section id="chat">
+  <header>
+    <b>Agent playground</b>
+    <label>as <input id="user" value="@you:dev" size="16" title="Your user ID (roles come from access.roles)"></label>
+    <button class="ghost" id="clear" type="button">Clear</button>
+  </header>
+  <div id="log"></div>
+  <div id="typing"></div>
+  <form id="form"><input id="text" autocomplete="off" placeholder="Message the agent… (commands like !help work too)"><button>Send</button></form>
+</section>
+<aside>
+  <h2>Turns (metadata only)</h2>
+  <div id="turns"><p class="who">No turns yet.</p></div>
+</aside>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const conv = () => "dev-" + $("user").value.trim();
+const bubbles = new Map(); // message id -> element
+
+function bubble(text, mine, id, conversation) {
+  const el = document.createElement("div");
+  el.className = "msg" + (mine ? " me" : "");
+  render(el, text, mine ? $("user").value : "agent", id, conversation);
+  $("log").appendChild(el);
+  $("log").scrollTop = $("log").scrollHeight;
+  if (id) bubbles.set(id, el);
+}
+
+function render(el, text, who, id, conversation) {
+  el.innerHTML = '<div class="who">' + esc(who) + "</div>" + esc(text);
+  if (id && text.startsWith("🔐")) {
+    const row = document.createElement("div");
+    row.className = "approve";
+    for (const [label, key] of [["✅ Approve", "✅"], ["❌ Deny", "❌"]]) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "ghost"; b.textContent = label;
+      b.title = "React as the user in the 'as' field";
+      b.onclick = () => post("/api/react", { user: $("user").value.trim(), conversation, to: id, key });
+      row.appendChild(b);
+    }
+    el.appendChild(row);
+  }
+}
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return r.json();
+}
+
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  $("text").value = "";
+  bubble(text, true);
+  await post("/api/send", { user: $("user").value.trim(), text });
+};
+$("clear").onclick = () => { $("log").innerHTML = ""; bubbles.clear(); };
+
+const events = new EventSource("/api/events");
+events.onmessage = (e) => {
+  const ev = JSON.parse(e.data);
+  if (ev.type === "message") {
+    if (ev.conversation === conv() || ev.text.startsWith("🔐") || ev.text.startsWith("✅ Approved") || ev.text.startsWith("❌ Denied")) {
+      bubble(ev.text, false, ev.id, ev.conversation);
+    }
+  } else if (ev.type === "edit") {
+    const el = bubbles.get(ev.id);
+    if (el) render(el, ev.text, "agent", ev.id, conv());
+  } else if (ev.type === "typing") {
+    if (ev.conversation === conv()) $("typing").textContent = ev.on ? "agent is typing…" : "";
+  }
+};
+events.onerror = () => { $("typing").textContent = "disconnected — is the agent running?"; };
+
+async function refreshTurns() {
+  try {
+    const turns = (await (await fetch("/api/turns")).json()).reverse();
+    if (!turns.length) return;
+    $("turns").innerHTML = turns.map((t) => {
+      const tokens = t.steps.reduce((a, s) => a + (s.input_tokens || 0) + (s.output_tokens || 0), 0);
+      const steps = t.steps.map((s) => '<div class="step' + (s.error ? " error" : "") + '"><span class="k">' + s.kind +
+        '</span><span class="n">' + esc(s.name) + (s.finish ? " · " + esc(s.finish) : "") + (s.error ? " · " + esc(s.error) : "") +
+        "</span><span>" + (s.input_tokens != null ? s.input_tokens + "→" + (s.output_tokens || 0) + " tok · " : "") + s.duration_ms + " ms</span></div>").join("");
+      return '<div class="turn"><div class="head"><span>' + new Date(t.at_ms).toLocaleTimeString() + " · " + esc(t.sender) +
+        "</span><span>" + (t.duration_ms / 1000).toFixed(1) + " s · " + tokens + " tok</span></div>" +
+        (steps || '<div class="step"><span class="n">no model or tool calls</span></div>') + "</div>";
+    }).join("");
+  } catch (_) { /* agent restarting */ }
+}
+setInterval(refreshTurns, 1500);
+</script>
+</body>
+</html>

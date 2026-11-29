@@ -157,12 +157,14 @@ pub(crate) fn raw_config(path: &Path) -> Result<Value, String> {
         .map_err(|e| e.to_string())
 }
 
+#[cfg(any(feature = "matrix", feature = "mattermost"))]
 fn secret_set(value: Option<&String>) -> bool {
     value.is_some_and(|v| !v.is_empty())
 }
 
 /// Offline checks of the runtime config (secrets of enabled channels).
 fn channel_checks(cfg: &config::ChannelsConfig) -> Vec<Check> {
+    #[allow(unused_mut)] // only pushed to when channel features are enabled
     let mut out = Vec::new();
     #[cfg(feature = "matrix")]
     if cfg.matrix.enabled {
@@ -291,24 +293,32 @@ mod tests {
                 "tools": {"any_tool_name": ["admin"]},
                 "knowlege": {}
             },
-            "channels": {"matrix": {"homserver": "h"}},
         });
+        #[cfg(feature = "matrix")]
+        let raw = {
+            let mut raw = raw;
+            raw["channels"] = json!({"matrix": {"homserver": "h"}});
+            raw
+        };
         let mut found: Vec<(String, Option<String>)> = unknown_keys(&raw, &schema)
             .into_iter()
             .map(|c| (c.name, c.hint))
             .collect();
         found.sort();
         let hint = |s: &str| Some(format!("did you mean `{s}`?"));
-        assert_eq!(
-            found,
-            [
-                ("agent.knowledge.pth".to_owned(), hint("path")),
-                ("agent.knowlege".to_owned(), hint("knowledge")),
-                ("chanels".to_owned(), hint("channels")),
-                ("channels.matrix.homserver".to_owned(), hint("homeserver")),
-                ("http.bnd".to_owned(), hint("bind")),
-            ]
+        #[allow(unused_mut)]
+        let mut expected = vec![
+            ("agent.knowledge.pth".to_owned(), hint("path")),
+            ("agent.knowlege".to_owned(), hint("knowledge")),
+            ("chanels".to_owned(), hint("channels")),
+            ("http.bnd".to_owned(), hint("bind")),
+        ];
+        #[cfg(feature = "matrix")]
+        expected.insert(
+            3,
+            ("channels.matrix.homserver".to_owned(), hint("homeserver")),
         );
+        assert_eq!(found, expected);
     }
 
     #[test]

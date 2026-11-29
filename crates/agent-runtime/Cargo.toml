@@ -26,9 +26,11 @@ channel-cli = { workspace = true, optional = true }
 channel-matrix = { workspace = true, optional = true }
 channel-mattermost = { workspace = true, optional = true }
 channel-nats = { workspace = true, optional = true }
+chrono.workspace = true
 clap.workspace = true
 dotenvy = "0.15"
 figment.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde.workspace = true
 regex = "1"
 serde_json.workspace = true
@@ -36,6 +38,8 @@ tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 uuid.workspace = true
+croner.workspace = true
+chrono-tz.workspace = true
 
 [dev-dependencies]
 async-nats.workspace = true

@@ -34,6 +34,8 @@ base64 = "0.22"
 async-nats = { version = "0.53", default-features = false, features = ["aws-lc-rs", "jetstream", "kv", "server_2_10"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+chrono-tz = "0.10"
+croner = "5"
 clap = { version = "4", features = ["derive", "env"] }
 figment = { version = "0.10", features = ["yaml", "env"] }
 # Matrix: no `sqlite` feature on matrix-sdk (it would persist state/events); the crypto store
