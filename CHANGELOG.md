@@ -5,6 +5,103 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
 ## [Unreleased]
 
+### Added
+- `agent-llm`: provider-neutral model layer (`agent_llm::model`: `Message`/`Part`,
+  `ModelRequest`, `Response`, `Usage`, `ProviderCapabilities`). Provider-specific blocks (Claude
+  thinking, refusal-fallback markers) travel as `Part::Opaque` and are echoed only to their
+  own provider.
+- `OpenAiClient`: OpenAI Chat Completions and compatible servers (Ollama, vLLM, LM Studio,
+  OpenRouter, ...): streaming, tool calls, strict tool schemas when compatible, `response_format`
+  structured output. Config: `llm.provider: openai`, `llm.model`, `llm.base_url` /
+  `OPENAI_BASE_URL`, optional `OPENAI_API_KEY`, `llm.openai.{reasoning_effort,
+  max_tokens_field, structured_output}`. `LlmConfig::build_provider()` builds the configured one.
+- Typed tools: `agent_llm::tool(name, description, |args: MyArgs, ctx| async { .. })`, schema
+  from `#[derive(JsonSchema)]`, input parsed with serde. Tools receive a `ToolContext` (sender,
+  roles, channel, conversation, peers).
+- `Llm` handle for workflow steps in ordinary handlers: `ask`, typed `extract::<T>`,
+  `classify(.., labels)` (native structured output where supported, prompted JSON + validation
+  otherwise), per-handle model/effort overrides.
+- `agent-llm` feature `testing`: in-process `MockProvider`/`MockReply` and HTTP mocks of both
+  APIs (`MockServer::{anthropic, openai}` with `testing::{anthropic, openai}` builders).
+- `LlmAgent<E: LlmExtension = NoExtension>` (`agent-llm`): a whole LLM agent from config —
+  `llm`, `instructions` (inline or file; `{name}`, `{agent_id}`), `chat`, `commands` (prompt
+  templates with `{args}`), `skills` (task routes, optional `prompt` with `{text}`/`{input}`),
+  `knowledge`, `mcp`, `card` — extended in Rust via `LlmExtension` (tools, instructions,
+  routes, card, guards; its config keys sit next to these). `LlmAgent::build` takes any
+  provider (tests, evals).
+- Knowledge base (`agent_llm::knowledge`): Markdown/text files loaded at startup, chunked by
+  heading, ranked with built-in BM25, offered as the `search_knowledge` tool.
+- `LlmHandler::{with_system_prompt, with_template, tools}`.
+- `scripts/new-agent.sh --llm`: start a fork from the LLM agent template (CI checks it builds,
+  lints and passes its test).
+- Tool safety (`agent_llm::safety`, `LlmAgent` config `tools:` and `limits:`): tools filtered
+  by the sender's roles (never offered to the model otherwise); approval-gated tools post a
+  request and run only after an approver's ✅ / `!approve <id>` (❌, expiry and agent tasks
+  return an error to the model); per-message tool-call cap; per-user daily token budget (in
+  memory); tool output marked untrusted in the system prompt. `LlmHandler::{with_tool_policy,
+  with_limits}`; `ToolContext::approvals`; `ToolSet::all`.
+- Approvals while a handler waits (`agent_core::approval`): `TurnContext::approval_handle`,
+  `ApprovalHandle::request`, `ApprovalClient`/`ApprovalWait`/`ApprovalDecision`,
+  `approval_key`. The runtime's `ApprovalBroker` hands decisions straight to the waiting
+  handler (the conversation worker is busy with it), using the `access:` roles and the
+  no-self-approval rule.
+- Multi-agent (`agent_llm::multi`, `LlmAgent` config `peers:` and `subagents:`): discovered
+  agents' skills become tools `ask_<agent>__<skill>` run as A2A tasks (allow list, cached
+  discovery, off in tasks by default to avoid loops); sub-agents as `delegate_<name>` tools with
+  their own instructions, model/effort and a tool subset of what the user may use (no further
+  delegation; tokens count towards the user's budget). `LlmHandler::{with_peer_tools,
+  with_subagents}`.
+- `Skill::input_schema` (optional, A2A-compatible card extension, see `docs/PROTOCOL.md`);
+  config skills publish it via `skills[].input_schema`.
+- LLM metrics (`agent_llm::metrics`): `agent_llm_requests_total`, `agent_llm_request_seconds`,
+  `agent_llm_tokens_total`, `agent_tool_calls_total`, `agent_tool_call_seconds`, and
+  `agent_llm_cost_usd_total` when `llm.pricing` is set (no built-in prices). Recorded through
+  the new `agent_core::Recorder` (`InitContext::recorder`, set by the runtime).
+- OpenTelemetry GenAI spans: `chat {model}` and `execute_tool {tool}` with `gen_ai.*`
+  attributes (metadata only).
+- Evals (`agent-llm` feature `eval`): YAML scenarios run against the real agent with a scripted
+  mock model (CI) or the live model (`EVAL_LIVE=1`) — checks on tool calls, answer text, model
+  calls, and an LLM judge; `eval::run_dir`. Turns with `approvals: approve | deny` answer
+  approval requests of gated tools. The `--llm` template and `examples/llm-agent` ship
+  scenarios.
+- Claude on Amazon Bedrock and Google Cloud Vertex AI (`llm.provider: bedrock | vertex`,
+  `agent_llm::cloud`): Bedrock's Messages endpoint (`bedrock-mantle`) with a Bedrock API key or
+  SigV4 (signed with aws-lc-rs, no AWS SDK) and automatic `anthropic.` model prefix; Vertex
+  `streamRawPredict` (global, multi-region or regional endpoints) with tokens from
+  `GOOGLE_OAUTH_ACCESS_TOKEN`, `gcloud auth application-default print-access-token` or the
+  metadata server. Server-side fallbacks are only sent to the Claude API. Provider names in
+  metrics/traces: `anthropic`, `aws.bedrock`, `gcp.vertex_ai`. `llm.eager_input_streaming`
+  (default on).
+- `agent_runtime::run_built`: run an already-built agent (tests, evals).
+- `docs/LLM.md`: building LLM agents (config, tools, knowledge, workflows, safety,
+  multi-agent, evals, metrics).
+- Dev stack: Matrix accounts `e2e-tools` (tool-approval e2e test), `e2e-orch` and `e2e-worker`
+  (an LLM agent delegating to another through a peer-skill tool over Matrix).
+- `agent-core`: `PeerClient` (`TurnContext::peer_client`), a cloneable handle for peer
+  discovery and tasks.
+- `agent-runtime`: `testing::start_ready` starts an agent and waits for `/readyz`; the Matrix
+  e2e tests use it instead of fixed sleeps (fixes a flaky restart test on slower runners).
+
+### Changed (breaking, `agent-llm` only)
+- `LlmProvider` takes a `ModelRequest` and streams neutral `StreamEvent`s (`TextDelta`,
+  `Notice`, `Done(Response)`); it also reports `name`, `model` and `capabilities`. `LlmRequest`,
+  `sse::Turn` and `StreamEvent::FallbackBoundary` are gone.
+- `run_chat(provider, tools, ctx, request, max_rounds, sink)`: takes a `&ToolContext` and a
+  `ModelRequest`; `ChatOutcome` adds `usage`, `model` and `tool_calls`.
+- `Tool::call(&self, input, ctx: &ToolContext)`; `ToolSet::definitions()` → `specs()`.
+- `build_messages` returns `Vec<Message>`.
+- The MCP client moved to `agent_llm::mcp` (feature `mcp`, default on); `agent-mcp` re-exports
+  it, so existing imports keep working.
+- `examples/llm-agent` is config-only: `llm_agent::{LlmAgent, LlmAgentConfig}` are the framework
+  types (struct literals of `LlmAgentConfig` need `..Default::default()`).
+- serde_json and schemars use `preserve_order` (JSON objects keep insertion order; struct field
+  order is the generation order for structured output).
+
+Migration: implement tools with `agent_llm::tool(..)` or add the `ctx` parameter to
+`Tool::call`; replace `AnthropicClient::new(&cfg)` with `cfg.build_provider()` (returns
+`Arc<dyn LlmProvider>`); tests that used `examples/llm-agent/tests/common` can use
+`agent_llm::testing` (dev-dependency with `features = ["testing"]`).
+
 ## [1.0.1] - 2026-11-29
 
 ### Added

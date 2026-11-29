@@ -3,12 +3,18 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use agent_core::Recorder;
 use agent_core::prelude::*;
 use async_trait::async_trait;
-use serde_json::{Value, json};
 
-use crate::chat::{ChatSink, NullSink, run_chat};
-use crate::{LlmConfig, LlmProvider, ToolSet};
+use crate::Tool;
+use crate::chat::{ChatOutcome, ChatSink, NullSink, run_chat};
+use crate::metrics::{metered_tool, metered_tools};
+use crate::model::Usage;
+use crate::model::{Message, ModelRequest, Role};
+use crate::multi::{PeerTools, PeerToolsConfig, SubagentConfig, SubagentTool, subagent_tool_name};
+use crate::safety::{Limits, TokenBudget, ToolPolicy};
+use crate::{LlmConfig, LlmProvider, ToolContext, ToolSet};
 
 const ERROR_TEXT: &str = "Sorry, I couldn't answer that right now.";
 
@@ -19,6 +25,13 @@ pub struct LlmHandler {
     provider: Arc<dyn LlmProvider>,
     tools: ToolSet,
     system_prompt: String,
+    template: Option<String>,
+    policy: Arc<ToolPolicy>,
+    limits: Limits,
+    budget: Option<Arc<TokenBudget>>,
+    peers: Option<Arc<PeerTools>>,
+    subagents: Arc<Vec<SubagentConfig>>,
+    recorder: Option<Arc<dyn Recorder>>,
     max_tool_rounds: u32,
     edit_interval: Duration,
 }
@@ -29,13 +42,101 @@ impl LlmHandler {
             provider,
             tools,
             system_prompt: config.system_prompt.clone(),
+            template: None,
+            policy: Arc::default(),
+            limits: Limits::default(),
+            budget: None,
+            peers: None,
+            subagents: Arc::default(),
+            recorder: None,
             max_tool_rounds: config.max_tool_rounds,
             edit_interval: Duration::from_millis(config.stream_edit_interval_ms),
         }
     }
 
+    /// Use `prompt` as the system prompt (`{name}`, `{agent_id}` are filled in).
+    #[must_use]
+    pub fn with_system_prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.system_prompt = prompt.into();
+        self
+    }
+
+    /// Turn the input into a prompt: `{args}` (command arguments), `{text}` (message or task
+    /// text) and `{input}` (a task's JSON input) are replaced. Commands keep the chat history,
+    /// so e.g. `Summarize the recent conversation.` works.
+    #[must_use]
+    pub fn with_template(mut self, template: impl Into<String>) -> Self {
+        self.template = Some(template.into());
+        self
+    }
+
+    /// Who may use which tool, and which tools need approval (see [`crate::safety`]).
+    #[must_use]
+    pub fn with_tool_policy(mut self, policy: ToolPolicy) -> Self {
+        self.policy = Arc::new(policy);
+        self
+    }
+
+    /// Per-message and per-user limits. Clones share the daily budget.
+    #[must_use]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.budget = (limits.daily_tokens_per_user > 0)
+            .then(|| Arc::new(TokenBudget::new(limits.daily_tokens_per_user)));
+        self.limits = limits;
+        self
+    }
+
+    /// Offer discovered agents' skills as tools (see [`crate::multi`]).
+    #[must_use]
+    pub fn with_peer_tools(mut self, config: PeerToolsConfig) -> Self {
+        self.peers = config.enabled.then(|| Arc::new(PeerTools::new(config)));
+        self
+    }
+
+    /// Record tool calls (see [`crate::metrics`]). Model calls are recorded by wrapping the
+    /// provider in a [`MeteredProvider`](crate::metrics::MeteredProvider).
+    #[must_use]
+    pub fn with_recorder(mut self, recorder: Option<Arc<dyn Recorder>>) -> Self {
+        self.recorder = recorder;
+        self
+    }
+
+    /// Offer `delegate_<name>` tools for these sub-agents.
+    #[must_use]
+    pub fn with_subagents(mut self, subagents: Vec<SubagentConfig>) -> Self {
+        self.subagents = Arc::new(subagents);
+        self
+    }
+
+    fn record(&self, user: &str, outcome: &ChatOutcome, sub: &std::sync::Mutex<Usage>) {
+        if let Some(budget) = &self.budget {
+            let mut usage = outcome.usage;
+            usage += *sub
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            budget.record(user, usage.input_tokens + usage.output_tokens);
+        }
+    }
+
+    /// The tools this handler offers.
+    pub fn tools(&self) -> &ToolSet {
+        &self.tools
+    }
+
     fn system(&self, ctx: &TurnContext) -> String {
-        self.system_prompt.replace("{name}", &ctx.agent().name)
+        self.system_prompt
+            .replace("{name}", &ctx.agent().name)
+            .replace("{agent_id}", &ctx.agent().id)
+    }
+
+    fn render(&self, text: &str, task_input: Option<&serde_json::Value>) -> String {
+        match &self.template {
+            None => text.to_owned(),
+            Some(t) => t.replace("{args}", text).replace("{text}", text).replace(
+                "{input}",
+                &task_input.map(ToString::to_string).unwrap_or_default(),
+            ),
+        }
     }
 }
 
@@ -45,41 +146,103 @@ impl Handler for LlmHandler {
         let ctx: &TurnContext = ctx;
         let (input, is_task) = match (&ctx.task, &ctx.command) {
             (Some(task), _) => (
-                task.input["text"].as_str().unwrap_or_default().to_owned(),
+                self.render(
+                    task.input["text"].as_str().unwrap_or_default(),
+                    Some(&task.input),
+                ),
                 true,
             ),
-            (None, Some(cmd)) => (cmd.args.clone(), false),
-            (None, None) => (msg.content.text.clone(), false),
+            (None, Some(cmd)) => (self.render(&cmd.args, None), false),
+            (None, None) => (self.render(&msg.content.text, None), false),
         };
         if input.trim().is_empty() {
             return Ok(Reply::text("What would you like to know?"));
         }
         let messages = if is_task {
             // Tasks are self-contained: no chat history.
-            vec![json!({ "role": "user", "content": input })]
+            vec![Message::user(input)]
         } else {
             build_messages(ctx.history(), msg, &input)
         };
-        let system = self.system(ctx);
+        let request = ModelRequest {
+            system: self.system(ctx),
+            messages,
+            ..ModelRequest::default()
+        };
+        let user = format!("{}/{}", msg.channel, msg.sender.id);
+        if self.budget.as_ref().is_some_and(|b| !b.allows(&user)) {
+            tracing::info!(target: "audit", event = "llm_budget_exhausted", sender = %msg.sender.id,
+                channel = %msg.channel, "limit");
+            let text =
+                "You've reached today's usage limit for this assistant. Please try again tomorrow.";
+            return if is_task {
+                Err(Error::handler("daily token budget exhausted"))
+            } else {
+                Ok(Reply::text(text))
+            };
+        }
+        let mut tool_ctx = ToolContext::from_turn(ctx, msg);
+        if is_task {
+            tool_ctx.approvals = None; // no human in an agent-to-agent task
+        }
+        // This turn's tools: own + peers', filtered and wrapped by the policy; sub-agents get a
+        // subset of those (so delegation never widens what the user may do).
+        let mut base = self.tools.clone();
+        if let Some(peers) = &self.peers
+            && (!is_task || peers.config().in_tasks)
+        {
+            base.extend(peers.tools(&tool_ctx, &ctx.agent().user_ids).await);
+        }
+        let mut tools = self
+            .policy
+            .apply(&base, &tool_ctx, self.limits.max_tool_calls);
+        if let Some(r) = &self.recorder {
+            tools = metered_tools(&tools, r);
+        }
+        let sub_usage = Arc::new(std::sync::Mutex::new(Usage::default()));
+        let subs: Vec<Arc<dyn Tool>> = self
+            .subagents
+            .iter()
+            .filter(|s| {
+                self.policy
+                    .allows(&subagent_tool_name(&s.name), &tool_ctx.roles)
+            })
+            .map(|s| {
+                let sub: Arc<dyn Tool> = Arc::new(SubagentTool::new(
+                    s,
+                    Arc::clone(&self.provider),
+                    &tools,
+                    Arc::clone(&sub_usage),
+                ));
+                match &self.recorder {
+                    Some(r) => metered_tool(sub, r),
+                    None => sub,
+                }
+            })
+            .collect();
+        tools.extend(subs);
 
         // Tasks and channels without edits: one reply at the end.
         if is_task || !ctx.capabilities().edits {
             let _ = ctx.typing(msg, true).await;
             let result = run_chat(
                 self.provider.as_ref(),
-                &self.tools,
-                &system,
-                messages,
+                &tools,
+                &tool_ctx,
+                request,
                 self.max_tool_rounds,
                 &mut NullSink,
             )
             .await;
             let _ = ctx.typing(msg, false).await;
             return match result {
-                Ok(outcome) => Ok(Reply::Message(Content::markdown(
-                    outcome.text.clone(),
-                    outcome.text,
-                ))),
+                Ok(outcome) => {
+                    self.record(&user, &outcome, &sub_usage);
+                    Ok(Reply::Message(Content::markdown(
+                        outcome.text.clone(),
+                        outcome.text,
+                    )))
+                }
                 Err(e) if is_task => Err(Error::handler(format!("llm: {e}"))),
                 Err(e) => {
                     tracing::warn!(error = %e, "llm request failed");
@@ -100,16 +263,19 @@ impl Handler for LlmHandler {
         };
         let result = run_chat(
             self.provider.as_ref(),
-            &self.tools,
-            &system,
-            messages,
+            &tools,
+            &tool_ctx,
+            request,
             self.max_tool_rounds,
             &mut sink,
         )
         .await;
         let _ = ctx.typing(msg, false).await;
         let text = match result {
-            Ok(outcome) => outcome.text,
+            Ok(outcome) => {
+                self.record(&user, &outcome, &sub_usage);
+                outcome.text
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "llm request failed");
                 match sink.last_answer() {
@@ -193,7 +359,7 @@ impl ChatSink for StreamingSink<'_> {
 /// Conversation for the model: recent history (same thread) as alternating user/assistant
 /// text, then the current message. In group conversations user turns are prefixed with the
 /// sender's name so the model can tell people apart.
-pub fn build_messages(history: &[HistoryEntry], msg: &Envelope, input: &str) -> Vec<Value> {
+pub fn build_messages(history: &[HistoryEntry], msg: &Envelope, input: &str) -> Vec<Message> {
     let group = !msg.direct;
     let name = |sender: &Sender| {
         sender
@@ -206,8 +372,8 @@ pub fn build_messages(history: &[HistoryEntry], msg: &Envelope, input: &str) -> 
         None => e.thread.is_none(),
     };
 
-    let mut turns: Vec<(&'static str, String)> = Vec::new();
-    let mut push = |role: &'static str, text: String| match turns.last_mut() {
+    let mut turns: Vec<(Role, String)> = Vec::new();
+    let mut push = |role: Role, text: String| match turns.last_mut() {
         Some((last, prev)) if *last == role => {
             prev.push_str("\n\n");
             prev.push_str(&text);
@@ -219,11 +385,11 @@ pub fn build_messages(history: &[HistoryEntry], msg: &Envelope, input: &str) -> 
             continue;
         }
         if e.from_agent {
-            push("assistant", e.text.clone());
+            push(Role::Assistant, e.text.clone());
         } else if group {
-            push("user", format!("{}: {}", name(&e.sender), e.text));
+            push(Role::User, format!("{}: {}", name(&e.sender), e.text));
         } else {
-            push("user", e.text.clone());
+            push(Role::User, e.text.clone());
         }
     }
     let current = if group {
@@ -231,13 +397,19 @@ pub fn build_messages(history: &[HistoryEntry], msg: &Envelope, input: &str) -> 
     } else {
         input.to_owned()
     };
-    push("user", current);
+    push(Role::User, current);
 
     // The conversation must start with a user turn.
-    let start = turns.iter().position(|(r, _)| *r == "user").unwrap_or(0);
-    turns[start..]
+    let start = turns
         .iter()
-        .map(|(role, text)| json!({ "role": role, "content": text }))
+        .position(|(r, _)| *r == Role::User)
+        .unwrap_or(0);
+    turns
+        .drain(start..)
+        .map(|(role, text)| match role {
+            Role::User => Message::user(text),
+            Role::Assistant => Message::assistant(text),
+        })
         .collect()
 }
 
@@ -294,9 +466,9 @@ mod tests {
         assert_eq!(
             msgs,
             vec![
-                json!({"role": "user", "content": "hi"}),
-                json!({"role": "assistant", "content": "hello!"}),
-                json!({"role": "user", "content": "how are you?"}),
+                Message::user("hi"),
+                Message::assistant("hello!"),
+                Message::user("how are you?"),
             ],
             "leading assistant turns are dropped"
         );
@@ -311,7 +483,7 @@ mod tests {
         let msgs = build_messages(&history, &current("@a what's good?", false), "what's good?");
         assert_eq!(msgs.len(), 1);
         assert_eq!(
-            msgs[0]["content"],
+            msgs[0].text(),
             "@alice:x: lunch?\n\n@carol:x: sure\n\nBob: what's good?"
         );
     }
@@ -326,7 +498,7 @@ mod tests {
             in_thread,
         ];
         let msg = current("reply", true).in_thread("root");
-        let text = build_messages(&history, &msg, "reply")[0]["content"].clone();
+        let text = build_messages(&history, &msg, "reply")[0].text();
         assert_eq!(text, "root msg\n\nin thread\n\nreply");
     }
 }

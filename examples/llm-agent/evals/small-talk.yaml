@@ -1,0 +1,9 @@
+name: answers small talk without tools
+mock:
+  - text: Hi! I can look up orders or roll dice for you.
+turns:
+  - user: Hi, what can you do?
+    expect:
+      no_tool_calls: true
+      max_rounds: 1
+      judge: A short, friendly answer that mentions what the assistant can help with.

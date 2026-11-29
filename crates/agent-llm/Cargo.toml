@@ -7,20 +7,38 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["mcp"]
+# MCP client: tools from MCP servers (stdio child processes or streamable HTTP).
+mcp = ["dep:rmcp"]
+# Test kit: in-process `MockProvider` and HTTP mocks of the Claude and OpenAI APIs.
+testing = ["dep:axum", "tokio/net", "tokio/rt"]
+# Evals: scenario files run against the agent (mock or live model). Pulls in the runtime.
+eval = ["testing", "dep:agent-runtime", "dep:channel-cli", "dep:figment", "dep:tokio-util"]
+
 [dependencies]
 agent-core.workspace = true
+agent-runtime = { workspace = true, optional = true }
 async-trait.workspace = true
+aws-lc-rs = { workspace = true }
+axum = { workspace = true, optional = true }
 bytes = "1"
+channel-cli = { workspace = true, optional = true }
+chrono.workspace = true
+figment = { workspace = true, optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
+rmcp = { workspace = true, optional = true, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["time", "process"] }
 tracing.workspace = true
+tokio-util = { workspace = true, optional = true }
 
 [dev-dependencies]
-axum.workspace = true
+agent-llm = { path = ".", features = ["testing"] }
 tokio.workspace = true
 
 [lints]

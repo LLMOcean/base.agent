@@ -1,13 +1,71 @@
-//! Accumulates a Messages API SSE stream into a complete [`Turn`].
+//! Server-sent events: a generic line parser ([`SseLines`]) and the Claude Messages API
+//! accumulator ([`Accumulator`]), which builds a complete [`Turn`] and converts it to a neutral
+//! [`Response`].
 //!
-//! Blocks are kept as raw JSON so everything the API sends (thinking + signature, fallback
-//! markers, citations, unknown future types) can be echoed back verbatim in the tool loop.
+//! Claude blocks are kept as raw JSON so everything the API sends (thinking + signature,
+//! fallback markers, unknown future types) can be echoed back verbatim in the tool loop; in the
+//! neutral message they become [`Part::Opaque`].
 
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Map, Value};
 
 use crate::LlmError;
+use crate::http::StreamParser;
+use crate::model::{Message, Part, Response, Role, StopReason, StreamEvent, Usage};
+
+/// Provider tag of Claude opaque parts.
+pub(crate) const ANTHROPIC: &str = "anthropic";
+
+/// Splits an SSE byte stream into event data payloads (`data:` lines joined per event).
+#[derive(Default)]
+pub(crate) struct SseLines {
+    line: Vec<u8>,
+    data: String,
+}
+
+impl SseLines {
+    /// Feed bytes; returns the data of every event they complete.
+    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
+        let mut out = Vec::new();
+        for &b in bytes {
+            if b != b'\n' {
+                self.line.push(b);
+                continue;
+            }
+            let line = std::mem::take(&mut self.line);
+            let line = String::from_utf8_lossy(&line);
+            let line = line.strip_suffix('\r').unwrap_or(&line);
+            if line.is_empty() {
+                let data = std::mem::take(&mut self.data);
+                if !data.is_empty() {
+                    out.push(data);
+                }
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                if !self.data.is_empty() {
+                    self.data.push('\n');
+                }
+                self.data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+            }
+            // `event:` lines are redundant with the JSON payload; `:` lines are comments.
+        }
+        out
+    }
+
+    /// Data of an event the body ended in without a blank line.
+    pub(crate) fn flush(&mut self) -> Option<String> {
+        let rest = std::mem::take(&mut self.line);
+        let rest = String::from_utf8_lossy(&rest);
+        if let Some(d) = rest.trim_end().strip_prefix("data:") {
+            if !self.data.is_empty() {
+                self.data.push('\n');
+            }
+            self.data.push_str(d.trim_start());
+        }
+        let data = std::mem::take(&mut self.data);
+        (!data.is_empty()).then_some(data)
+    }
+}
 
 /// One complete assistant response.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -33,6 +91,7 @@ impl Turn {
             .map_or(0, |i| i + 1)
     }
 
+    #[cfg(test)]
     /// Text of the response. After a mid-output fallback the fallback model continues from
     /// the partial text, so text on both sides of the boundary belongs to the answer.
     pub fn text(&self) -> String {
@@ -43,6 +102,7 @@ impl Turn {
             .collect()
     }
 
+    #[cfg(test)]
     /// Tool calls to run: `tool_use` blocks after the last fallback boundary.
     pub fn tool_calls(&self) -> Vec<&Value> {
         self.content[self.boundary()..]
@@ -64,25 +124,56 @@ impl Turn {
             .map(|(_, b)| b.clone())
             .collect()
     }
+
+    /// The neutral response: echo content as parts (plain text and `tool_use` become
+    /// [`Part::Text`] / [`Part::ToolCall`], everything else stays opaque).
+    pub fn to_response(&self) -> Response {
+        let parts = self
+            .echo_content()
+            .into_iter()
+            .map(|block| match block["type"].as_str() {
+                Some("text") => Part::Text(block["text"].as_str().unwrap_or_default().to_owned()),
+                Some("tool_use") => Part::ToolCall {
+                    id: block["id"].as_str().unwrap_or_default().to_owned(),
+                    name: block["name"].as_str().unwrap_or_default().to_owned(),
+                    input: block["input"].clone(),
+                },
+                _ => Part::Opaque {
+                    provider: ANTHROPIC.into(),
+                    block,
+                },
+            })
+            .collect();
+        let stop = match self.stop_reason.as_deref() {
+            Some("end_turn" | "stop_sequence") | None => StopReason::EndTurn,
+            Some("tool_use") => StopReason::ToolUse,
+            Some("max_tokens") => StopReason::MaxTokens,
+            Some("refusal") => StopReason::Refusal,
+            Some(other) => StopReason::Other(other.to_owned()),
+        };
+        let n = |k: &str| self.usage[k].as_u64().unwrap_or_default();
+        Response {
+            message: Message {
+                role: Role::Assistant,
+                parts,
+            },
+            stop,
+            usage: Usage {
+                input_tokens: n("input_tokens"),
+                output_tokens: n("output_tokens"),
+                cache_read_tokens: n("cache_read_input_tokens"),
+                cache_write_tokens: n("cache_creation_input_tokens"),
+            },
+            model: self.model.clone(),
+            invalid_tool_inputs: self.invalid_tool_inputs.clone(),
+        }
+    }
 }
 
-/// Event produced while streaming.
-#[derive(Debug, Clone, PartialEq)]
-pub enum StreamEvent {
-    /// New text for the visible answer.
-    TextDelta(String),
-    /// A new content block started after a fallback boundary: text shown so far for this
-    /// response belonged to a declined attempt.
-    FallbackBoundary,
-    /// The response is complete.
-    Done(Turn),
-}
-
-/// Line-oriented SSE parser + block accumulator.
+/// Claude SSE parser + block accumulator.
 #[derive(Default)]
 pub struct Accumulator {
-    line: Vec<u8>,
-    data: String,
+    lines: SseLines,
     message: Map<String, Value>,
     blocks: BTreeMap<u64, Value>,
     partial_json: HashMap<u64, String>,
@@ -98,36 +189,30 @@ impl Accumulator {
         Self::default()
     }
 
-    /// Whether `message_stop` was received.
-    pub fn is_done(&self) -> bool {
-        self.done
-    }
-
     /// Feed raw bytes; returns the events they complete.
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Vec<StreamEvent>, LlmError> {
         let mut events = Vec::new();
-        for &b in bytes {
-            if b != b'\n' {
-                self.line.push(b);
-                continue;
-            }
-            let line = std::mem::take(&mut self.line);
-            let line = String::from_utf8_lossy(&line);
-            let line = line.strip_suffix('\r').unwrap_or(&line);
-            if line.is_empty() {
-                let data = std::mem::take(&mut self.data);
-                if !data.is_empty() {
-                    self.event(&data, &mut events)?;
-                }
-            } else if let Some(rest) = line.strip_prefix("data:") {
-                if !self.data.is_empty() {
-                    self.data.push('\n');
-                }
-                self.data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
-            }
-            // `event:` lines are redundant with the JSON `type`; `:` lines are comments.
+        for data in self.lines.feed(bytes) {
+            self.event(&data, &mut events)?;
         }
         Ok(events)
+    }
+
+    /// The complete turn so far (exposed for tests).
+    pub fn turn(&self) -> Turn {
+        Turn {
+            content: self.blocks.values().cloned().collect(),
+            stop_reason: self.stop_reason.clone(),
+            stop_details: self.stop_details.clone(),
+            model: self
+                .message
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            usage: Value::Object(self.usage.clone()),
+            invalid_tool_inputs: self.invalid.clone(),
+        }
     }
 
     fn event(&mut self, data: &str, events: &mut Vec<StreamEvent>) -> Result<(), LlmError> {
@@ -146,7 +231,8 @@ impl Accumulator {
                 let index = ev["index"].as_u64().unwrap_or_default();
                 let block = ev["content_block"].clone();
                 if block["type"] == "fallback" {
-                    events.push(StreamEvent::FallbackBoundary);
+                    // Text shown so far stays: the fallback model continues from it.
+                    events.push(StreamEvent::Notice("refusal fallback took over"));
                 }
                 if block["type"] == "text"
                     && let Some(t) = block["text"].as_str()
@@ -224,7 +310,7 @@ impl Accumulator {
             }
             "message_stop" => {
                 self.done = true;
-                events.push(StreamEvent::Done(self.turn()));
+                events.push(StreamEvent::Done(self.turn().to_response()));
             }
             "error" => {
                 let kind = ev["error"]["type"].as_str().unwrap_or("error");
@@ -235,20 +321,22 @@ impl Accumulator {
         }
         Ok(())
     }
+}
 
-    fn turn(&self) -> Turn {
-        Turn {
-            content: self.blocks.values().cloned().collect(),
-            stop_reason: self.stop_reason.clone(),
-            stop_details: self.stop_details.clone(),
-            model: self
-                .message
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            usage: Value::Object(self.usage.clone()),
-            invalid_tool_inputs: self.invalid.clone(),
+impl StreamParser for Accumulator {
+    fn feed(&mut self, bytes: &[u8]) -> Result<Vec<StreamEvent>, LlmError> {
+        Accumulator::feed(self, bytes)
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>, LlmError> {
+        let mut events = Vec::new();
+        if let Some(data) = self.lines.flush() {
+            self.event(&data, &mut events)?;
+        }
+        if self.done {
+            Ok(events)
+        } else {
+            Err(LlmError::Stream("stream ended before message_stop".into()))
         }
     }
 }
@@ -276,10 +364,11 @@ mod tests {
         for piece in stream.as_bytes().chunks(chunk) {
             events.extend(acc.feed(piece).unwrap());
         }
-        let Some(StreamEvent::Done(turn)) = events.last().cloned() else {
-            panic!("no Done event")
-        };
-        (events, turn)
+        assert!(
+            matches!(events.last(), Some(StreamEvent::Done(_))),
+            "no Done event"
+        );
+        (events, acc.turn())
     }
 
     fn tool_stream(partial: &[&str]) -> String {
@@ -330,6 +419,25 @@ mod tests {
             assert!(turn.invalid_tool_inputs.is_empty());
             // Echo keeps every block, thinking included, unchanged.
             assert_eq!(turn.echo_content(), turn.content);
+            // Neutral form: thinking opaque, then text, then the tool call.
+            let Some(StreamEvent::Done(response)) = events.last() else {
+                unreachable!()
+            };
+            assert!(matches!(
+                &response.message.parts[0],
+                Part::Opaque { provider, block } if provider == "anthropic" && block["signature"] == "sig=="
+            ));
+            assert_eq!(
+                response.message.parts[1],
+                Part::Text("Let me check.".into())
+            );
+            assert_eq!(
+                response.tool_calls(),
+                vec![("toolu_1", "lookup", &json!({"order_id": "4711"}))]
+            );
+            assert_eq!(response.stop, StopReason::ToolUse);
+            assert_eq!(response.usage.input_tokens, 10);
+            assert_eq!(response.usage.output_tokens, 42);
         }
     }
 
@@ -362,7 +470,7 @@ mod tests {
             json!({"type":"message_stop"}),
         ]);
         let (events, turn) = run(&stream, 4096);
-        assert!(events.contains(&StreamEvent::FallbackBoundary));
+        assert!(events.contains(&StreamEvent::Notice("refusal fallback took over")));
         assert_eq!(turn.text(), "partial final");
         assert!(
             turn.tool_calls().is_empty(),
@@ -374,6 +482,18 @@ mod tests {
             .map(|b| b["type"].clone())
             .collect();
         assert_eq!(types, vec![json!("text"), json!("fallback"), json!("text")]);
+        let response = turn.to_response();
+        assert!(response.tool_calls().is_empty());
+        assert_eq!(response.text(), "partial final");
+        assert_eq!(response.model, "claude-opus-4-8");
+    }
+
+    #[test]
+    fn body_ending_without_message_stop_is_an_error() {
+        let mut acc = Accumulator::new();
+        acc.feed(sse(&[json!({"type":"message_start","message":{"model":"m"}})]).as_bytes())
+            .unwrap();
+        assert!(StreamParser::finish(&mut acc).is_err());
     }
 
     #[test]

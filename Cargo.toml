@@ -26,6 +26,8 @@ channel-nats = { path = "crates/channel-nats" }
 # Third party
 anyhow = "1"
 async-trait = "0.1"
+# Claude on Bedrock: SigV4 (HMAC/SHA-256). Already in the tree via rustls; never `ring`.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 # aws-lc-rs, not ring: matrix-sdk already uses aws-lc-rs, and two rustls providers in one
 # binary make rustls refuse to pick a default (runtime panic on the first TLS connection).
 async-nats = { version = "0.53", default-features = false, features = ["aws-lc-rs", "jetstream", "kv", "server_2_10"] }
@@ -42,9 +44,11 @@ opentelemetry_sdk = { version = "0.33", features = ["trace"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
 prometheus-client = "0.26"
 rmcp = { version = "3.12", default-features = false }
+# preserve_order: struct field order is generation order for structured output.
+schemars = { version = "1", features = ["preserve_order"] }
 moka = { version = "0.12", features = ["sync"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "io-std", "io-util", "time"] }
 tokio-util = "0.7"

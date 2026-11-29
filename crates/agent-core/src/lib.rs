@@ -7,6 +7,7 @@
 pub mod a2a;
 pub mod access;
 mod agent;
+pub mod approval;
 mod card;
 mod channel;
 mod context;
@@ -18,10 +19,10 @@ mod router;
 mod types;
 
 pub use a2a::{AgentMessage, PeerAgent, TaskClient, TaskRequest, TaskState, TaskStatus};
-pub use agent::{Agent, InitContext};
+pub use agent::{Agent, InitContext, Recorder};
 pub use card::{AgentCard, Skill};
 pub use channel::{Capabilities, ChannelAdapter};
-pub use context::{Command, TurnContext};
+pub use context::{Command, PeerClient, TurnContext};
 pub use error::{Error, Result};
 pub use handler::{Handler, Ignore};
 pub use middleware::{Middleware, MiddlewareStack, Next};
@@ -30,6 +31,7 @@ pub use router::Router;
 /// Timestamp type used in envelopes (UTC).
 pub type Timestamp = chrono::DateTime<chrono::Utc>;
 pub use access::{AccessConfig, AccessPolicy, ApprovalRule};
+pub use approval::{ApprovalClient, ApprovalDecision, ApprovalHandle, ApprovalWait};
 pub use guard::{GuardDecision, OutboundGuard};
 pub use types::{
     AgentIdentity, ChannelId, Content, ConversationId, Envelope, HistoryEntry, MessageId,
@@ -44,7 +46,7 @@ pub mod prelude {
         MessageKind, Middleware, MiddlewareStack, Next, Outgoing, Reply, Result, Router, Sender,
         Skill, ThreadId, TurnContext,
     };
-    pub use crate::{AgentMessage, PeerAgent, TaskRequest, TaskState, TaskStatus};
-    pub use crate::{ApprovalRule, GuardDecision, OutboundGuard};
+    pub use crate::{AgentMessage, PeerAgent, PeerClient, TaskRequest, TaskState, TaskStatus};
+    pub use crate::{ApprovalDecision, ApprovalHandle, ApprovalRule, GuardDecision, OutboundGuard};
     pub use async_trait::async_trait;
 }

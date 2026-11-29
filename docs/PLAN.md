@@ -32,8 +32,8 @@ base-agent/
 │   ├── channel-mattermost/ # REST v4 + websocket
 │   ├── channel-nats/       # async-nats, core + JetStream
 │   ├── channel-cli/        # stdin/stdout adapter for dev & tests
-│   ├── agent-llm/          # optional LLM trait, streaming, tool calls
-│   ├── agent-mcp/          # optional MCP client (rmcp)
+│   ├── agent-llm/          # optional: providers, tools, LlmAgent, knowledge, safety, evals, MCP
+│   ├── agent-mcp/          # re-export of agent_llm::mcp (kept for existing imports)
 │   ├── agent-telemetry/    # tracing + OpenTelemetry + metrics
 │   └── agent-runtime/      # config, lifecycle, shutdown, health/agent-card HTTP
 │
@@ -224,7 +224,8 @@ pub trait Middleware: Send + Sync {
 
 `tokio`, `matrix-sdk` (e2e-encryption, sqlite crypto store), `async-nats`, `reqwest`,
 `tokio-tungstenite`, `serde`, `figment`, `tracing`, `opentelemetry`, `axum`, `rmcp`, `moka`,
-`thiserror`, `anyhow`, `async-trait`.
+`thiserror`, `anyhow`, `async-trait`; for LLM agents `schemars` (tool and output schemas) and
+`aws-lc-rs` (SigV4 for Bedrock; the same crypto provider rustls uses).
 
 ## 8. Milestones
 
@@ -239,3 +240,17 @@ pub trait Middleware: Send + Sync {
 | M6 ✅ | LLM + MCP crates, streaming via edits | LLM agent answers in Element and uses an MCP tool |
 | M7 ✅ | NATS and Mattermost adapters | Same agent works on all three channels without code changes |
 | M8 ✅ | Guardrail hooks, approval flow, allowlists/roles | Sensitive command requires approval reaction |
+
+### LLM toolkit (v2)
+
+How-to: [`docs/LLM.md`](LLM.md). Constraints unchanged: no message persistence, metadata-only
+telemetry, LLM optional for core crates.
+
+| # | Milestone | Done when |
+|---|---|---|
+| L1 ✅ | Provider-neutral model layer; Claude + OpenAI-compatible providers; typed tools; `Llm` (`ask`/`extract`/`classify`); test kit | Same agent runs on Claude and an OpenAI-compatible mock, tool loop and structured output tested |
+| L2 ✅ | Config-driven `LlmAgent` + `LlmExtension`; knowledge base (BM25); `new-agent.sh --llm` | A config-only agent answers with knowledge and MCP tools; the template builds and passes its tests in CI |
+| L3 ✅ | Tool safety: role-filtered tools, human approval of tool calls (runtime `ApprovalBroker`), limits | A gated tool runs only after an admin's ✅ on Matrix while the tool loop waits |
+| L4 ✅ | Multi-agent: peer skills as tools, sub-agents; `Skill::input_schema` | An LLM agent delegates to a peer LLM agent over Matrix |
+| L5 ✅ | Metrics (`Recorder`), GenAI spans, evals (mock/live, LLM judge) | `/metrics` shows LLM/tool series without content; eval scenarios run in CI |
+| L6 ✅ | Claude on Bedrock (bearer/SigV4) and Vertex (ADC/metadata tokens) | Wire tests against mocks; SigV4 matches AWS's test vector |

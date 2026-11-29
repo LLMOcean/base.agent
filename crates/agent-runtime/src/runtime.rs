@@ -27,6 +27,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+use crate::approvals::ApprovalBroker;
 use crate::config::{PipelineConfig, Settings};
 use crate::http::{self, Status};
 use crate::tasks::TaskBroker;
@@ -40,6 +41,7 @@ struct Shared {
     permits: Semaphore,
     metrics: Arc<Metrics>,
     tasks: Arc<TaskBroker>,
+    approvals: Arc<ApprovalBroker>,
     guards: Vec<Arc<dyn agent_core::OutboundGuard>>,
 }
 
@@ -54,6 +56,49 @@ pub async fn run_with<A: Agent>(
     settings: Settings,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
+    run_inner(
+        identity,
+        channels,
+        settings,
+        shutdown,
+        |identity, recorder| async move {
+            A::init(
+                agent_config,
+                &InitContext::new(identity).with_recorder(recorder),
+            )
+            .await
+        },
+    )
+    .await
+}
+
+/// Like [`run_with`], for an agent that is already built (tests and evals that construct the
+/// agent themselves, e.g. with a mock model). `Agent::init` is not called.
+pub async fn run_built<A: Agent>(
+    agent: A,
+    identity: AgentIdentity,
+    channels: Vec<Arc<dyn ChannelAdapter>>,
+    settings: Settings,
+    shutdown: CancellationToken,
+) -> anyhow::Result<()> {
+    run_inner(identity, channels, settings, shutdown, |_, _| async move {
+        Ok(agent)
+    })
+    .await
+}
+
+async fn run_inner<A, F, Fut>(
+    identity: AgentIdentity,
+    channels: Vec<Arc<dyn ChannelAdapter>>,
+    settings: Settings,
+    shutdown: CancellationToken,
+    make_agent: F,
+) -> anyhow::Result<()>
+where
+    A: Agent,
+    F: FnOnce(AgentIdentity, Arc<dyn agent_core::Recorder>) -> Fut,
+    Fut: std::future::Future<Output = agent_core::Result<A>>,
+{
     let Settings {
         runtime,
         pipeline,
@@ -92,11 +137,13 @@ pub async fn run_with<A: Agent>(
     }
 
     let identity = Arc::new(identity);
-    let agent = A::init(agent_config, &InitContext::new((*identity).clone())).await?;
+    let recorder: Arc<dyn agent_core::Recorder> = Arc::new(MetricsRecorder(Arc::clone(&metrics)));
+    let agent = make_agent((*identity).clone(), recorder).await?;
     let card = agent.card();
 
     let mut router = Router::new();
     agent.routes(&mut router);
+    let access_policy = agent_core::AccessPolicy::new(access.clone());
     router.set_access(access);
     // Built-in guardrails first, then the agent's own middleware and guards.
     let mut stack = MiddlewareStack::new();
@@ -134,6 +181,7 @@ pub async fn run_with<A: Agent>(
         permits: Semaphore::new(runtime.max_concurrency.max(1)),
         metrics,
         tasks: TaskBroker::new(registry.clone()),
+        approvals: ApprovalBroker::new(access_policy, registry.clone()),
         guards,
     });
 
@@ -277,6 +325,10 @@ impl Dispatcher {
                 tracing::debug!(task_id, sender = %env.sender.id, "unsolicited task status dropped");
                 metrics.dropped(env.channel.as_str(), "unsolicited_status");
             }
+            return;
+        }
+        // Decisions on approvals a handler is waiting for bypass the (busy) conversation worker.
+        if self.shared.approvals.deliver(&env).await {
             return;
         }
         let Some(channel) = self.registry.get(&env.channel).cloned() else {
@@ -440,6 +492,7 @@ async fn process(
         let mut ctx = TurnContext::new(Arc::clone(&shared.identity), Arc::clone(channel))
             .with_history(history)
             .with_tasks(tasks)
+            .with_approvals(Arc::clone(&shared.approvals) as _)
             .with_guards(shared.guards.clone());
         let task = match AgentMessage::from_content(&env.content) {
             Some(AgentMessage::Task(task)) => Some(task),
@@ -543,6 +596,27 @@ fn card_json(
         );
     }
     value
+}
+
+/// Prometheus-backed [`agent_core::Recorder`] for optional subsystems (LLM calls, tools).
+struct MetricsRecorder(Arc<Metrics>);
+
+impl agent_core::Recorder for MetricsRecorder {
+    fn llm_request(&self, provider: &str, model: &str, outcome: &str, seconds: f64) {
+        self.0.llm_request(provider, model, outcome, seconds);
+    }
+
+    fn llm_tokens(&self, model: &str, kind: &str, tokens: u64) {
+        self.0.llm_tokens(model, kind, tokens);
+    }
+
+    fn llm_cost(&self, model: &str, usd: f64) {
+        self.0.llm_cost(model, usd);
+    }
+
+    fn tool_call(&self, tool: &str, outcome: &str, seconds: f64) {
+        self.0.tool_call(tool, outcome, seconds);
+    }
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicI64;
+use std::sync::atomic::{AtomicI64, AtomicU64};
 
 use prometheus_client::encoding::EncodeLabelSet;
 use prometheus_client::encoding::text::encode;
@@ -7,6 +7,30 @@ use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::Histogram;
 use prometheus_client::registry::Registry;
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct LlmRequestLabels {
+    provider: String,
+    model: String,
+    outcome: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct TokenLabels {
+    model: String,
+    kind: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ModelLabel {
+    model: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ToolLabels {
+    tool: String,
+    outcome: String,
+}
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct ChannelLabel {
@@ -54,6 +78,12 @@ pub struct Metrics {
     duration: Family<ChannelLabel, Histogram>,
     in_flight: Gauge<i64, AtomicI64>,
     conversations: Gauge<i64, AtomicI64>,
+    llm_requests: Family<LlmRequestLabels, Counter>,
+    llm_seconds: Family<ModelLabel, Histogram>,
+    llm_tokens: Family<TokenLabels, Counter>,
+    llm_cost: Family<ModelLabel, Counter<f64, AtomicU64>>,
+    tool_calls: Family<ToolLabels, Counter>,
+    tool_seconds: Family<ToolLabels, Histogram>,
 }
 
 impl Default for Metrics {
@@ -108,8 +138,55 @@ impl Metrics {
             conversations.clone(),
         );
 
+        let buckets = || {
+            Histogram::new(prometheus_client::metrics::histogram::exponential_buckets(
+                0.005, 2.0, 15,
+            ))
+        };
+        let llm_requests = Family::<LlmRequestLabels, Counter>::default();
+        let llm_seconds = Family::<ModelLabel, Histogram>::new_with_constructor(buckets);
+        let llm_tokens = Family::<TokenLabels, Counter>::default();
+        let llm_cost = Family::<ModelLabel, Counter<f64, AtomicU64>>::default();
+        let tool_calls = Family::<ToolLabels, Counter>::default();
+        let tool_seconds = Family::<ToolLabels, Histogram>::new_with_constructor(buckets);
+        registry.register(
+            "llm_requests",
+            "Model requests, by provider, model and outcome",
+            llm_requests.clone(),
+        );
+        registry.register(
+            "llm_request_seconds",
+            "Model request duration (streamed to the end)",
+            llm_seconds.clone(),
+        );
+        registry.register(
+            "llm_tokens",
+            "Model tokens, by model and kind",
+            llm_tokens.clone(),
+        );
+        registry.register(
+            "llm_cost_usd",
+            "Estimated model cost in USD (only with configured prices)",
+            llm_cost.clone(),
+        );
+        registry.register(
+            "tool_calls",
+            "LLM tool calls, by tool and outcome",
+            tool_calls.clone(),
+        );
+        registry.register(
+            "tool_call_seconds",
+            "LLM tool call duration",
+            tool_seconds.clone(),
+        );
         Self {
             registry,
+            llm_requests,
+            llm_seconds,
+            llm_tokens,
+            llm_cost,
+            tool_calls,
+            tool_seconds,
             received,
             dropped,
             handled,
@@ -117,6 +194,48 @@ impl Metrics {
             in_flight,
             conversations,
         }
+    }
+
+    /// A model request finished (see `agent_core::Recorder`).
+    pub fn llm_request(&self, provider: &str, model: &str, outcome: &str, seconds: f64) {
+        self.llm_requests
+            .get_or_create(&LlmRequestLabels {
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+                outcome: outcome.to_owned(),
+            })
+            .inc();
+        self.llm_seconds
+            .get_or_create(&ModelLabel {
+                model: model.to_owned(),
+            })
+            .observe(seconds);
+    }
+
+    pub fn llm_tokens(&self, model: &str, kind: &str, tokens: u64) {
+        self.llm_tokens
+            .get_or_create(&TokenLabels {
+                model: model.to_owned(),
+                kind: kind.to_owned(),
+            })
+            .inc_by(tokens);
+    }
+
+    pub fn llm_cost(&self, model: &str, usd: f64) {
+        self.llm_cost
+            .get_or_create(&ModelLabel {
+                model: model.to_owned(),
+            })
+            .inc_by(usd);
+    }
+
+    pub fn tool_call(&self, tool: &str, outcome: &str, seconds: f64) {
+        let labels = ToolLabels {
+            tool: tool.to_owned(),
+            outcome: outcome.to_owned(),
+        };
+        self.tool_calls.get_or_create(&labels).inc();
+        self.tool_seconds.get_or_create(&labels).observe(seconds);
     }
 
     pub fn received(&self, channel: &str) {
@@ -208,5 +327,21 @@ mod tests {
         );
         assert!(text.contains("agent_message_handling_seconds_count"));
         assert!(text.contains("agent_messages_in_flight 0"));
+    }
+
+    #[test]
+    fn llm_and_tool_metrics() {
+        let m = Metrics::new();
+        m.llm_request("anthropic", "claude-opus-5-5", "ok", 1.5);
+        m.llm_tokens("claude-opus-5-5", "output", 42);
+        m.llm_cost("claude-opus-5-5", 0.25);
+        m.tool_call("search", "error", 0.1);
+        let text = m.encode();
+        assert!(text.contains(r#"agent_llm_requests_total{provider="anthropic",model="claude-opus-5-5",outcome="ok"} 1"#), "{text}");
+        assert!(
+            text.contains(r#"agent_llm_tokens_total{model="claude-opus-5-5",kind="output"} 42"#)
+        );
+        assert!(text.contains(r#"agent_llm_cost_usd_total{model="claude-opus-5-5"} 0.25"#));
+        assert!(text.contains(r#"agent_tool_calls_total{tool="search",outcome="error"} 1"#));
     }
 }

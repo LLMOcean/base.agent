@@ -25,7 +25,9 @@ lets any member publish cards (`power_levels.events["io.baseagent.agent.card"] =
   "description": "Forecasts",
   "version": "0.3.0",
   "skills": [
-    { "id": "forecast", "name": "Forecast", "description": "…", "examples": ["!weather berlin"] }
+    { "id": "forecast", "name": "Forecast", "description": "…", "examples": ["!weather berlin"],
+      "input_schema": { "type": "object", "properties": { "city": { "type": "string" } },
+                        "required": ["city"] } }
   ],
   "agent_id": "weather-agent",
   "user_id": "@weather-agent:example.org",
@@ -33,7 +35,9 @@ lets any member publish cards (`power_levels.events["io.baseagent.agent.card"] =
 }
 ```
 
-Consumers must ignore unknown fields.
+Consumers must ignore unknown fields. `input_schema` (optional) is the JSON Schema of the skill's
+task `input`; without it the input is `{"text": "..."}`. LLM agents offer peers' skills to their
+model as tools (`ask_<agent>__<skill>`) with this schema.
 
 ## Messages from agents
 

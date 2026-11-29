@@ -32,6 +32,8 @@ http:
 
 agent:
   llm:
+    # provider: openai          # OpenAI-compatible server instead of Claude; then set
+    # base_url: http://localhost:11434/v1   # (Ollama) and a model with tool calling
     model: claude-opus-5-5
     effort: medium            # low for quick chat, high for harder questions
     max_tokens: 64000
@@ -41,6 +43,22 @@ agent:
     system_prompt: >-
       You are {name}, a helpful assistant in a team chat. Answer concisely. Use the tools
       when a question needs live data (e.g. order status); never invent tool results.
+  # commands:                 # !summarize → answered by the model ({args} = arguments)
+  #   summarize: "Summarize the recent conversation in 5 bullets. {args}"
+  # knowledge:                # documents the model can search (search_knowledge tool)
+  #   path: docs
+  #   include: ["**/*.md"]
+  # tools:                    # who may use which tool; which need an approver's ✅
+  #   roles: { "demo__roll_*": [admin] }
+  #   approval: { "demo__lookup_order": { approvers: [admin] } }
+  # limits: { max_tool_calls: 25, daily_tokens_per_user: 200000 }
+  # peers: { enabled: true }   # other agents' skills (from #agents:localhost) become tools
+  # subagents:                 # delegate_<name> tools
+  #   - name: researcher
+  #     description: Looks up orders and reports their status.
+  #     instructions: You look things up and report facts briefly.
+  #     model: claude-haiku-5-5
+  #     tools: ["demo__lookup_*"]
   mcp:
     servers:
       - name: demo

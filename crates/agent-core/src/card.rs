@@ -20,6 +20,10 @@ pub struct Skill {
     /// Example inputs, e.g. `!echo hello`.
     #[serde(default)]
     pub examples: Vec<String>,
+    /// JSON Schema of the task input. Unset means `{"text": "..."}`. LLM agents use it to
+    /// call this skill as a tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<serde_json::Value>,
 }
 
 impl Skill {
@@ -34,7 +38,15 @@ impl Skill {
             name: name.into(),
             description: description.into(),
             examples: Vec::new(),
+            input_schema: None,
         }
+    }
+
+    /// Declare the task input's JSON Schema.
+    #[must_use]
+    pub fn input_schema(mut self, schema: serde_json::Value) -> Self {
+        self.input_schema = Some(schema);
+        self
     }
 
     /// Add an example input.

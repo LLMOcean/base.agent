@@ -56,8 +56,9 @@ breaking change to the public API (`agent_core::prelude`, the `Agent`/`Handler`/
    secret manager (locally: `.env`, loaded at startup without overriding set variables; keep
    `.env.example` in sync with new secrets). Never commit `.env`, crypto stores, or real
    `config/agent.yaml` secrets, and never print secret values (errors name positions only).
-5. **LLM is optional.** LLM and MCP code lives in its own crates (`agent-llm`, `agent-mcp`) that an
-   agent depends on only if it uses them. Core crates must compile and work without them.
+5. **LLM is optional.** LLM and MCP code lives in `agent-llm` (MCP behind its `mcp` feature;
+   `agent-mcp` re-exports it), which an agent depends on only if it uses it. Core crates must
+   compile and work without it.
    `agent-llm` sends conversation text to the model provider — that is its purpose — but never
    logs prompts, completions or tool inputs/outputs (metadata only: tokens, timings, tool names).
 6. **One process = one agent = one Matrix identity.** Do not add multi-agent hosting in one process.
@@ -90,6 +91,8 @@ cargo run -p agent -- --channel cli            # chat with the agent locally
 docker build -f deploy/Dockerfile -t my-agent .  # agent image
 cargo test -p agent-runtime --test matrix_e2e -- --ignored   # E2EE test against the dev stack
 cargo test -p llm-agent --test matrix_e2e -- --ignored        # LLM streaming on Matrix (mock Claude)
+OPENAI_BASE_URL=http://localhost:11434/v1 LLM_MODEL=qwen3 \
+  cargo test -p llm-agent --test live_openai -- --ignored     # real local model (Ollama), optional
 ./deploy/dev.sh mattermost                     # + Mattermost (:8065) with bot tokens
 cargo test -p agent-runtime --test channels_e2e -- --ignored  # NATS, Mattermost, all three at once
 ```
@@ -103,6 +106,8 @@ All of fmt, clippy and tests must pass before a change is considered done.
   `cargo test`. Integration tests against the docker-compose stack go behind `#[ignore]` or a
   feature flag.
 - Keep the "no plaintext in the Matrix store" test passing.
+- LLM agents: behavior changes (prompts, tools, models) get an eval scenario
+  (`agent/evals/*.yaml`, see `docs/LLM.md`); CI runs them with the mock model.
 
 ## Common tasks
 
@@ -112,18 +117,31 @@ All of fmt, clippy and tests must pass before a change is considered done.
 - **Serve a skill to other agents (fork):** list it in `Agent::card`, register
   `r.task("<skill-id>", Handler)`; the handler reads `ctx.task` and its reply becomes the output.
 - **Use another agent (fork):** `ctx.find_peer("<skill>")`, then `ctx.request(&peer.user_id,
-  skill, input, timeout)`. A `Failed` status is a normal result, not an error.
-- **LLM agent (fork):** depend on `agent-llm` (+ `agent-mcp` for MCP tools), embed `LlmConfig` /
-  `McpConfig` in your `Agent::Config`, register `LlmHandler` as mention/command/task route. See
-  `examples/llm-agent`. Claude via raw HTTP (no official Rust SDK): default model
-  `claude-opus-5-5`, effort set explicitly, server-side refusal fallbacks on, streaming on, no
-  `temperature`/`thinking` fields, tool inputs validated before running. Tests use the mock API
-  in `examples/llm-agent/tests/common`; never call the real API from `cargo test`.
+  skill, input, timeout)`. A `Failed` status is a normal result, not an error. LLM agents:
+  `peers.enabled` turns discovered skills into tools; `subagents` add `delegate_<name>` tools
+  (nested loop, tool subset of what the user may use, no further delegation).
+- **LLM agent (fork):** start with `scripts/new-agent.sh <id> --llm`: the agent is
+  `agent_llm::LlmAgent<Extension>`; behavior (model, instructions, commands, skills, knowledge,
+  MCP) is config in the `agent:` section, Rust goes in the `LlmExtension` (`agent/src/lib.rs`).
+  Lower level: embed `LlmConfig` in your config, `config.llm.build_provider()`
+  (`llm.provider: anthropic | openai`), register `LlmHandler` routes. See `examples/llm-agent`
+  and `docs/LLM.md`. Knowledge = operator documents loaded at startup, never messages. Own
+  tools: `agent_llm::tool(name, desc, |args: T, ctx| async {..})` with
+  `T: Deserialize + JsonSchema`. Workflow steps in handlers: `Llm::{ask, extract, classify}`.
+  Code talks to providers only through the neutral `agent_llm::model` types. Claude via raw HTTP
+  (no official Rust SDK): default model `claude-opus-5-5`, effort set explicitly, server-side
+  refusal fallbacks on, streaming on, no `temperature`/`thinking` fields, tool inputs validated
+  before running. Tests use `agent_llm::testing` (`MockProvider`, `MockServer`, feature
+  `testing`); never call a real model API from `cargo test`.
 - **Access & approvals:** prefer config (`access:`) over code; in code use
   `Router::restrict`, `restrict_skill`, `require_approval` (config overrides) and
   `ctx.has_role(..)`. Never bypass the router's checks by calling handlers directly. Approvals
   live in memory (lost on restart, by design). New channels must deliver reactions as
-  `MessageKind::Reaction` envelopes (`Envelope::with_reaction`).
+  `MessageKind::Reaction` envelopes (`Envelope::with_reaction`). A handler that must wait for a
+  human mid-turn uses `ctx.approval_handle(msg)` (the runtime delivers decisions directly; never
+  wait for them through the conversation). LLM tools: `tools.roles` / `tools.approval` /
+  `limits` in the `LlmAgent` config (`agent_llm::safety`); approval-gated tools are refused in
+  agent-to-agent tasks.
 - **Guardrails:** inbound checks are `Middleware`; outbound checks implement `OutboundGuard`
   (return them from `Agent::outbound_guards`). Everything sent goes through `ctx.send`/`ctx.edit`
   so guards (incl. the built-in secret redaction) apply — don't call `ChannelAdapter::send` from

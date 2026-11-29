@@ -1,0 +1,17 @@
+name: looks up an order before answering
+mock:
+  - text: Let me check.
+    tool: demo__lookup_order
+    input: { order_id: "4711" }
+  - text: Order 4711 has shipped with DHL.
+turns:
+  - user: Where is my order 4711?
+    from: "@alice:eval"
+    expect:
+      tool_calls: [demo__lookup_order]
+      contains: [shipped]
+      not_contains: [sorry]
+      max_rounds: 3
+      judge: >-
+        States that order 4711 has shipped, based on the lookup tool's result, and doesn't
+        invent details the tool didn't return.

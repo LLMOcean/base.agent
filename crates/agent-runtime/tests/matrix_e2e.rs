@@ -111,14 +111,17 @@ async fn start_agent(store: &Path) -> (CancellationToken, tokio::task::JoinHandl
         name: "e2e".into(),
         user_ids: vec![],
     };
-    let token = CancellationToken::new();
-    let t = token.clone();
-    let task = tokio::spawn(async move {
-        agent_runtime::run_with::<Echo>(identity, NoConfig {}, channels, Settings::default(), t)
-            .await
-            .unwrap();
-    });
-    (token, task)
+    let running = agent_runtime::testing::start_ready::<Echo>(
+        identity,
+        NoConfig {},
+        channels,
+        Settings::default(),
+        Duration::from_secs(90),
+    )
+    .await
+    .unwrap();
+    let task = tokio::spawn(async move { running.task.await.unwrap().unwrap() });
+    (running.stop, task)
 }
 
 /// Bytes of every file under `dir`.
@@ -251,8 +254,7 @@ async fn encrypted_dm_roundtrip_survives_restart_without_plaintext_on_disk() {
     task.await.unwrap();
     assert_no_plaintext(&store, &[&secret1]);
 
-    let (stop, task) = start_agent(&store).await;
-    tokio::time::sleep(Duration::from_secs(2)).await; // let it finish the initial sync
+    let (stop, task) = start_agent(&store).await; // returns once the agent is ready
 
     let secret2 = format!("secret-two-{run}");
     room.send(RoomMessageEventContent::text_plain(&secret2))
@@ -273,13 +275,28 @@ async fn encrypted_dm_roundtrip_survives_restart_without_plaintext_on_disk() {
     let first_device = std::fs::read_to_string(store.join("device_id")).unwrap();
     std::fs::remove_dir_all(&store).unwrap();
     let (stop, task) = start_agent(&store).await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Alice's client must learn about the new device before it sends, or it encrypts for the
+    // old device only (a real client catches up on its next sync; here we wait for that).
+    let new_device = std::fs::read_to_string(store.join("device_id")).unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(devices) = alice.encryption().get_user_devices(&bot).await
+                && devices
+                    .devices()
+                    .any(|d| d.device_id().as_str() == new_device.trim())
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("alice never saw the agent's new device");
     let secret3 = format!("secret-three-{run}");
     room.send(RoomMessageEventContent::text_plain(&secret3))
         .await
         .unwrap();
     expect_reply(&mut inbox, &format!("echo: {secret3}")).await;
-    let new_device = std::fs::read_to_string(store.join("device_id")).unwrap();
     assert_ne!(
         first_device, new_device,
         "a new store must get a new device"
@@ -478,14 +495,17 @@ async fn spawn<A: Agent<Config = NoConfig>>(
         name: "e2e".into(),
         user_ids: vec![],
     };
-    let token = CancellationToken::new();
-    let t = token.clone();
-    let task = tokio::spawn(async move {
-        agent_runtime::run_with::<A>(identity, NoConfig {}, channels, Settings::default(), t)
-            .await
-            .unwrap();
-    });
-    (token, task)
+    let running = agent_runtime::testing::start_ready::<A>(
+        identity,
+        NoConfig {},
+        channels,
+        Settings::default(),
+        Duration::from_secs(90),
+    )
+    .await
+    .unwrap();
+    let task = tokio::spawn(async move { running.task.await.unwrap().unwrap() });
+    (running.stop, task)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -508,7 +528,6 @@ async fn two_agents_discover_each_other_and_exchange_a_task() {
         &registry,
     ))
     .await;
-    tokio::time::sleep(Duration::from_secs(4)).await;
     let (stop_asker, asker_task) = spawn::<Asker>(agent_config(
         ASKER,
         &env("E2E_ASKER_PASSWORD", "e2e-asker-dev-password"),
