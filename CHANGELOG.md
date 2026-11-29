@@ -5,10 +5,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
 ## [Unreleased]
 
-## [2.1.0] - 2026-11-29
+## [2.2.0] - 2026-11-29
 
-Tool packs for LLM agents: web fetch and search, REST APIs as tools, and files & images from
-chat. Additive; no breaking changes.
+Developer experience: configs are checked (typos with "did you mean", missing secrets), the
+`agent` binary gets `check` / `doctor` / `schema` / `chat`, `TestAgent` makes agent tests short,
+coding assistants (Claude Code, OpenAI Codex) get skills and checks, and forks can start from
+working templates. Additive; no breaking changes.
 
 ### Added
 - Config safety: a JSON Schema of the whole config (`agent schema` → `config/agent.schema.json`,
@@ -36,6 +38,13 @@ chat. Additive; no breaking changes.
 - `LlmAgentConfig::resolve_paths` and `agent_llm::project_root` (relative paths in tests and
   evals); `TestAgent::from_config_file` and evals use them. `${env:NAME:-fallback}` in
   `http_tools` headers. `MockProvider` reports Claude-API-like capabilities by default.
+
+## [2.1.0] - 2026-11-29
+
+Tool packs for LLM agents: web fetch and search, REST APIs as tools, and files & images from
+chat. Additive; no breaking changes.
+
+### Added
 - Web tools (`agent_llm::web`, `agent.web`): `web_fetch` with SSRF protection (every resolved
   address and redirect checked, connection pinned to the vetted address, host allow/deny globs,
   size/time limits, HTML → text) and `web_search` via Claude's server-side search
