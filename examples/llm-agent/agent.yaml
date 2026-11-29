@@ -52,6 +52,13 @@ agent:
   #   roles: { "demo__roll_*": [admin] }
   #   approval: { "demo__lookup_order": { approvers: [admin] } }
   # limits: { max_tool_calls: 25, daily_tokens_per_user: 200000 }
+  # peers: { enabled: true }   # other agents' skills (from #agents:localhost) become tools
+  # subagents:                 # delegate_<name> tools
+  #   - name: researcher
+  #     description: Looks up orders and reports their status.
+  #     instructions: You look things up and report facts briefly.
+  #     model: claude-haiku-5-5
+  #     tools: ["demo__lookup_*"]
   mcp:
     servers:
       - name: demo

@@ -45,6 +45,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
   `approval_key`. The runtime's `ApprovalBroker` hands decisions straight to the waiting
   handler (the conversation worker is busy with it), using the `access:` roles and the
   no-self-approval rule.
+- Multi-agent (`agent_llm::multi`, `LlmAgent` config `peers:` and `subagents:`): discovered
+  agents' skills become tools `ask_<agent>__<skill>` run as A2A tasks (allow list, cached
+  discovery, off in tasks by default to avoid loops); sub-agents as `delegate_<name>` tools with
+  their own instructions, model/effort and a tool subset of what the user may use (no further
+  delegation; tokens count towards the user's budget). `LlmHandler::{with_peer_tools,
+  with_subagents}`.
+- `Skill::input_schema` (optional, A2A-compatible card extension, see `docs/PROTOCOL.md`);
+  config skills publish it via `skills[].input_schema`.
 - Dev stack: Matrix account `e2e-tools` for the tool-approval e2e test.
 - `agent-core`: `PeerClient` (`TurnContext::peer_client`), a cloneable handle for peer
   discovery and tasks.

@@ -6,8 +6,11 @@ use std::time::{Duration, Instant};
 use agent_core::prelude::*;
 use async_trait::async_trait;
 
+use crate::Tool;
 use crate::chat::{ChatOutcome, ChatSink, NullSink, run_chat};
+use crate::model::Usage;
 use crate::model::{Message, ModelRequest, Role};
+use crate::multi::{PeerTools, PeerToolsConfig, SubagentConfig, SubagentTool, subagent_tool_name};
 use crate::safety::{Limits, TokenBudget, ToolPolicy};
 use crate::{LlmConfig, LlmProvider, ToolContext, ToolSet};
 
@@ -24,6 +27,8 @@ pub struct LlmHandler {
     policy: Arc<ToolPolicy>,
     limits: Limits,
     budget: Option<Arc<TokenBudget>>,
+    peers: Option<Arc<PeerTools>>,
+    subagents: Arc<Vec<SubagentConfig>>,
     max_tool_rounds: u32,
     edit_interval: Duration,
 }
@@ -38,6 +43,8 @@ impl LlmHandler {
             policy: Arc::default(),
             limits: Limits::default(),
             budget: None,
+            peers: None,
+            subagents: Arc::default(),
             max_tool_rounds: config.max_tool_rounds,
             edit_interval: Duration::from_millis(config.stream_edit_interval_ms),
         }
@@ -75,12 +82,27 @@ impl LlmHandler {
         self
     }
 
-    fn record(&self, user: &str, outcome: &ChatOutcome) {
+    /// Offer discovered agents' skills as tools (see [`crate::multi`]).
+    #[must_use]
+    pub fn with_peer_tools(mut self, config: PeerToolsConfig) -> Self {
+        self.peers = config.enabled.then(|| Arc::new(PeerTools::new(config)));
+        self
+    }
+
+    /// Offer `delegate_<name>` tools for these sub-agents.
+    #[must_use]
+    pub fn with_subagents(mut self, subagents: Vec<SubagentConfig>) -> Self {
+        self.subagents = Arc::new(subagents);
+        self
+    }
+
+    fn record(&self, user: &str, outcome: &ChatOutcome, sub: &std::sync::Mutex<Usage>) {
         if let Some(budget) = &self.budget {
-            budget.record(
-                user,
-                outcome.usage.input_tokens + outcome.usage.output_tokens,
-            );
+            let mut usage = outcome.usage;
+            usage += *sub
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            budget.record(user, usage.input_tokens + usage.output_tokens);
         }
     }
 
@@ -151,9 +173,35 @@ impl Handler for LlmHandler {
         if is_task {
             tool_ctx.approvals = None; // no human in an agent-to-agent task
         }
-        let tools = self
+        // This turn's tools: own + peers', filtered and wrapped by the policy; sub-agents get a
+        // subset of those (so delegation never widens what the user may do).
+        let mut base = self.tools.clone();
+        if let Some(peers) = &self.peers
+            && (!is_task || peers.config().in_tasks)
+        {
+            base.extend(peers.tools(&tool_ctx, &ctx.agent().user_ids).await);
+        }
+        let mut tools = self
             .policy
-            .apply(&self.tools, &tool_ctx, self.limits.max_tool_calls);
+            .apply(&base, &tool_ctx, self.limits.max_tool_calls);
+        let sub_usage = Arc::new(std::sync::Mutex::new(Usage::default()));
+        let subs: Vec<Arc<dyn Tool>> = self
+            .subagents
+            .iter()
+            .filter(|s| {
+                self.policy
+                    .allows(&subagent_tool_name(&s.name), &tool_ctx.roles)
+            })
+            .map(|s| {
+                Arc::new(SubagentTool::new(
+                    s,
+                    Arc::clone(&self.provider),
+                    &tools,
+                    Arc::clone(&sub_usage),
+                )) as Arc<dyn Tool>
+            })
+            .collect();
+        tools.extend(subs);
 
         // Tasks and channels without edits: one reply at the end.
         if is_task || !ctx.capabilities().edits {
@@ -170,7 +218,7 @@ impl Handler for LlmHandler {
             let _ = ctx.typing(msg, false).await;
             return match result {
                 Ok(outcome) => {
-                    self.record(&user, &outcome);
+                    self.record(&user, &outcome, &sub_usage);
                     Ok(Reply::Message(Content::markdown(
                         outcome.text.clone(),
                         outcome.text,
@@ -206,7 +254,7 @@ impl Handler for LlmHandler {
         let _ = ctx.typing(msg, false).await;
         let text = match result {
             Ok(outcome) => {
-                self.record(&user, &outcome);
+                self.record(&user, &outcome, &sub_usage);
                 outcome.text
             }
             Err(e) => {

@@ -115,7 +115,9 @@ All of fmt, clippy and tests must pass before a change is considered done.
 - **Serve a skill to other agents (fork):** list it in `Agent::card`, register
   `r.task("<skill-id>", Handler)`; the handler reads `ctx.task` and its reply becomes the output.
 - **Use another agent (fork):** `ctx.find_peer("<skill>")`, then `ctx.request(&peer.user_id,
-  skill, input, timeout)`. A `Failed` status is a normal result, not an error.
+  skill, input, timeout)`. A `Failed` status is a normal result, not an error. LLM agents:
+  `peers.enabled` turns discovered skills into tools; `subagents` add `delegate_<name>` tools
+  (nested loop, tool subset of what the user may use, no further delegation).
 - **LLM agent (fork):** start with `scripts/new-agent.sh <id> --llm`: the agent is
   `agent_llm::LlmAgent<Extension>`; behavior (model, instructions, commands, skills, knowledge,
   MCP) is config in the `agent:` section, Rust goes in the `LlmExtension` (`agent/src/lib.rs`).

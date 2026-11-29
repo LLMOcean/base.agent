@@ -152,6 +152,13 @@ agent:
     roles: { "tickets__close_*": [support-lead] }      # others never see these tools
     approval: { "tickets__refund": { approvers: [admin] } }  # runs after an admin's ✅
   limits: { max_tool_calls: 25, daily_tokens_per_user: 200000 }
+  peers: { enabled: true, allow: [billing-agent] }  # other agents' skills → ask_<agent>__<skill>
+  subagents:                        # delegate_<name> tools: a worker with its own prompt/model
+    - name: researcher
+      description: Looks things up in the knowledge base and reports findings.
+      instructions: You research questions and answer with sources.
+      model: claude-haiku-5-5
+      tools: [search_knowledge]
   # your extension's own keys go here too
 ```
 

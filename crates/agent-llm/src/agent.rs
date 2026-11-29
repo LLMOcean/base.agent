@@ -28,6 +28,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::knowledge::{Knowledge, KnowledgeConfig};
+use crate::multi::{PeerToolsConfig, SubagentConfig};
 use crate::safety::{Limits, ToolPolicy};
 use crate::{Llm, LlmConfig, LlmHandler, LlmProvider, Tool, ToolSet};
 
@@ -59,6 +60,10 @@ pub struct LlmAgentConfig<X = NoExtensionConfig> {
     /// Tool permissions and approvals (see [`crate::safety`]).
     pub tools: ToolPolicy,
     pub limits: Limits,
+    /// Discovered agents' skills as tools (see [`crate::multi`]).
+    pub peers: PeerToolsConfig,
+    /// Sub-agents offered as `delegate_<name>` tools.
+    pub subagents: Vec<SubagentConfig>,
     /// Agent card overrides.
     pub card: CardConfig,
     #[serde(flatten)]
@@ -78,6 +83,8 @@ impl<X: Default> Default for LlmAgentConfig<X> {
             mcp: crate::mcp::McpConfig::default(),
             tools: ToolPolicy::default(),
             limits: Limits::default(),
+            peers: PeerToolsConfig::default(),
+            subagents: Vec::new(),
             card: CardConfig::default(),
             extension: X::default(),
         }
@@ -105,6 +112,9 @@ pub struct SkillConfig {
     /// Default: the input text as is.
     pub prompt: Option<String>,
     pub examples: Vec<String>,
+    /// JSON Schema of the task input, published on the card (other LLM agents then call the
+    /// skill with typed arguments; use `{input}` in `prompt`). Default: `{"text": "..."}`.
+    pub input_schema: Option<serde_json::Value>,
 }
 
 /// Agent card overrides.
@@ -262,7 +272,7 @@ impl<E: LlmExtension> LlmAgent<E> {
             mut instructions,
             ..
         } = builder;
-        if !tools.is_empty() {
+        if !tools.is_empty() || config.peers.enabled || !config.subagents.is_empty() {
             instructions.push_str("\n\n");
             instructions.push_str(UNTRUSTED_HINT);
         }
@@ -275,7 +285,9 @@ impl<E: LlmExtension> LlmAgent<E> {
         let chat = LlmHandler::new(provider, tools, &config.llm)
             .with_system_prompt(instructions)
             .with_tool_policy(config.tools)
-            .with_limits(config.limits);
+            .with_limits(config.limits)
+            .with_peer_tools(config.peers)
+            .with_subagents(config.subagents);
         let commands = config
             .commands
             .iter()
@@ -357,6 +369,9 @@ impl<E: LlmExtension> Agent for LlmAgent<E> {
                     );
                     for e in &s.examples {
                         skill = skill.example(e.clone());
+                    }
+                    if let Some(schema) = &s.input_schema {
+                        skill = skill.input_schema(schema.clone());
                     }
                     skill
                 })

@@ -902,3 +902,174 @@ async fn tools_filtered_by_role_and_daily_token_budget() {
     assert_eq!(names(2), ["demo__lookup_order", "demo__roll_dice"]);
     t.stop().await;
 }
+
+// ---- multi-agent ------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn peer_skills_become_tools_that_run_as_agent_tasks() {
+    let mock = MockServer::anthropic(vec![
+        response(
+            vec![tool_use(
+                0,
+                "toolu_p",
+                "ask_billing__refund",
+                &["{\"text\": \"refund order 4711\"}"],
+            )],
+            "tool_use",
+        ),
+        answer(&["Billing refunded order 4711."]),
+    ])
+    .await;
+    let mut cfg = config(&mock);
+    cfg.peers.enabled = true;
+    let mut t = start_agent(cfg, false);
+    let billing = "@billing:x";
+    t.channel.set_peers(vec![
+        PeerAgent {
+            channel: "mem".into(),
+            user_id: billing.into(),
+            card: AgentCard {
+                name: "Billing".into(),
+                description: "Handles invoices and refunds.".into(),
+                version: "1".into(),
+                skills: vec![Skill::new("refund", "Refund", "Refunds an order.")],
+            },
+        },
+        PeerAgent {
+            channel: "mem".into(),
+            user_id: "@helper:x".into(), // the agent itself: never a tool
+            card: AgentCard {
+                name: "Helper".into(),
+                description: "me".into(),
+                version: "1".into(),
+                skills: vec![Skill::new("chat", "Chat", "Chat.")],
+            },
+        },
+    ]);
+
+    t.h.inject(dm("m1", "Please refund order 4711.")).await;
+    // The tool sends a task to the billing agent...
+    let sent = t.next().await;
+    let Some(AgentMessage::Task(task)) = AgentMessage::from_content(&sent.content) else {
+        panic!("expected a task, got {:?}", sent.content.text)
+    };
+    assert_eq!(task.skill, "refund");
+    assert_eq!(task.input, json!({"text": "refund order 4711"}));
+    // ...which answers in its DM with the agent.
+    let status = AgentMessage::TaskStatus(TaskStatus {
+        task_id: task.task_id.clone(),
+        state: TaskState::Completed,
+        output: Some(json!({"text": "Refund R-1 issued."})),
+        error: None,
+    });
+    let peer = Sender {
+        id: billing.into(),
+        display_name: None,
+        is_bot: true,
+    };
+    t.h.inject(
+        Envelope::new(
+            "s1",
+            "mem",
+            sent.conversation.clone(),
+            peer,
+            status.to_content(),
+        )
+        .direct(true),
+    )
+    .await;
+    assert_eq!(t.next().await.content.text, "Billing refunded order 4711.");
+
+    let reqs = mock.requests();
+    let tools: Vec<&str> = reqs[0].body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        tools.contains(&"ask_billing__refund")
+            && !tools.iter().any(|t| t.starts_with("ask_helper")),
+        "{tools:?}"
+    );
+    let result = last_tool_result(&mock, 1);
+    assert_eq!(result["content"], "Refund R-1 issued.");
+    assert_eq!(result["is_error"], false);
+    t.stop().await;
+}
+
+#[tokio::test]
+async fn orchestrator_delegates_to_a_subagent_with_its_own_model_and_tools() {
+    let mock = MockServer::anthropic(vec![
+        // Orchestrator delegates.
+        response(
+            vec![tool_use(
+                0,
+                "toolu_d",
+                "delegate_researcher",
+                &["{\"task\": \"Find the status of order 4711.\"}"],
+            )],
+            "tool_use",
+        ),
+        // Sub-agent: uses its tool, then reports.
+        response(
+            vec![tool_use(
+                0,
+                "toolu_s",
+                "demo__lookup_order",
+                &["{\"order_id\": \"4711\"}"],
+            )],
+            "tool_use",
+        ),
+        answer(&["Order 4711: shipped."]),
+        // Orchestrator answers with the report.
+        answer(&["Your order has shipped."]),
+    ])
+    .await;
+    let mut cfg = config(&mock);
+    cfg.subagents = vec![
+        serde_json::from_value(json!({
+            "name": "researcher",
+            "description": "Looks things up and reports findings.",
+            "instructions": "You research and report facts briefly.",
+            "model": "claude-haiku-5-5",
+            "tools": ["demo__lookup_*"],
+        }))
+        .unwrap(),
+    ];
+    let mut t = start_agent(cfg, false);
+
+    t.h.inject(dm("m1", "Where's my order 4711?")).await;
+    assert_eq!(t.next().await.content.text, "Your order has shipped.");
+
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 4);
+    let names = |i: usize| -> Vec<String> {
+        reqs[i].body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(names(0).contains(&"delegate_researcher".to_owned()));
+    let sub = &reqs[1].body;
+    assert_eq!(sub["model"], "claude-haiku-5-5");
+    assert_eq!(
+        sub["system"][0]["text"],
+        "You research and report facts briefly."
+    );
+    assert_eq!(
+        sub["messages"],
+        json!([{"role": "user", "content": "Find the status of order 4711."}]),
+        "no chat history"
+    );
+    assert_eq!(
+        names(1),
+        ["demo__lookup_order"],
+        "only its tool subset, no delegation"
+    );
+    let report = last_tool_result(&mock, 3);
+    assert_eq!(report["content"], "Order 4711: shipped.");
+    t.stop().await;
+}

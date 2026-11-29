@@ -29,6 +29,7 @@ mod llm;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod model;
+pub mod multi;
 mod openai;
 pub mod safety;
 pub mod schema;
@@ -50,6 +51,7 @@ pub use model::{
     Message, ModelRequest, Part, ProviderCapabilities, Response, Role, StopReason, StreamEvent,
     ToolSpec, Usage,
 };
+pub use multi::{PeerToolsConfig, SubagentConfig};
 pub use openai::OpenAiClient;
 pub use safety::{Limits, ToolPolicy};
 pub use tools::{IntoToolOutput, Tool, ToolContext, ToolOutput, ToolSet, tool, validate};
