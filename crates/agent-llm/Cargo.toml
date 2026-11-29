@@ -36,6 +36,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time", "process"] }
 tracing.workspace = true
 tokio-util = { workspace = true, optional = true }
+html2text = "0.17"
 
 [dev-dependencies]
 agent-llm = { path = ".", features = ["testing"] }

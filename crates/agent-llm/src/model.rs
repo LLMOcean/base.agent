@@ -98,6 +98,9 @@ pub struct ModelRequest {
     pub model: Option<String>,
     pub max_tokens: Option<u32>,
     pub effort: Option<String>,
+    /// Provider-run tools (e.g. Claude's `web_search`), sent as given; providers without them
+    /// ignore the list.
+    pub server_tools: Vec<Value>,
 }
 
 /// Why the model stopped.
@@ -106,6 +109,9 @@ pub enum StopReason {
     EndTurn,
     ToolUse,
     MaxTokens,
+    /// A server-side tool loop paused; send the conversation again (with this response) to
+    /// let it continue.
+    PauseTurn,
     /// The model or a safety system declined; partial output must be discarded.
     Refusal,
     Other(String),
@@ -182,4 +188,8 @@ pub struct ProviderCapabilities {
     pub eager_input_streaming: bool,
     /// Native structured output (`output_schema`).
     pub structured_output: bool,
+    /// Server-side web search tool version, if the provider runs one (Claude).
+    pub server_web_search: Option<&'static str>,
+    /// Server-side web fetch tool version, if the provider runs one (Claude API).
+    pub server_web_fetch: Option<&'static str>,
 }

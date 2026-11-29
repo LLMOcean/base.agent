@@ -27,6 +27,7 @@ mod config;
 pub mod eval;
 mod handler;
 mod http;
+pub mod http_tools;
 pub mod knowledge;
 mod llm;
 #[cfg(feature = "mcp")]
@@ -41,6 +42,7 @@ mod sse;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod tools;
+pub mod web;
 
 pub use agent::{
     CardConfig, Instructions, LlmAgent, LlmAgentBuilder, LlmAgentConfig, LlmExtension, NoExtension,

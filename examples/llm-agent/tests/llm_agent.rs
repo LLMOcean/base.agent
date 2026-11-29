@@ -1131,3 +1131,41 @@ async fn llm_and_tool_metrics_are_exported_without_content() {
     assert!(!metrics.contains("4711"), "no message content in metrics");
     running.shutdown().await.unwrap();
 }
+
+// ---- web tools ----------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn claude_web_search_is_a_server_tool_filtered_by_role() {
+    let mock = MockServer::anthropic(vec![answer(&["Searched."]), answer(&["Plain."])]).await;
+    let mut cfg = config(&mock);
+    cfg.web =
+        serde_json::from_value(json!({"search": {"backend": "claude", "max_uses": 3}})).unwrap();
+    cfg.tools.roles.insert("web_*".into(), vec!["admin".into()]);
+    let mut t = start_with::<LlmAgent>(cfg, false, admin_settings());
+
+    t.h.inject(from(ADMIN, "Admin", "dm-admin", "m1", "news?"))
+        .await;
+    assert_eq!(t.next().await.content.text, "Searched.");
+    t.h.inject(dm("m2", "news?")).await;
+    assert_eq!(t.next().await.content.text, "Plain.");
+
+    let tools = |i: usize| {
+        mock.requests()[i].body["tools"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let server: Vec<Value> = tools(0)
+        .into_iter()
+        .filter(|t| t.get("type").is_some())
+        .collect();
+    assert_eq!(
+        server,
+        [json!({"type": "web_search_20260209", "name": "web_search", "max_uses": 3})]
+    );
+    assert!(
+        tools(1).iter().all(|t| t["name"] != "web_search"),
+        "users without the role don't get web search"
+    );
+    t.stop().await;
+}

@@ -32,6 +32,7 @@ use crate::knowledge::{Knowledge, KnowledgeConfig};
 use crate::metrics::MeteredProvider;
 use crate::multi::{PeerToolsConfig, SubagentConfig};
 use crate::safety::{Limits, ToolPolicy};
+use crate::web::WebConfig;
 use crate::{Llm, LlmConfig, LlmHandler, LlmProvider, Tool, ToolSet};
 
 /// System prompt addition when a knowledge base is configured.
@@ -62,6 +63,10 @@ pub struct LlmAgentConfig<X = NoExtensionConfig> {
     /// Tool permissions and approvals (see [`crate::safety`]).
     pub tools: ToolPolicy,
     pub limits: Limits,
+    /// Web fetch and search tools (see [`crate::web`]).
+    pub web: WebConfig,
+    /// REST endpoints as typed tools (see [`crate::http_tools`]).
+    pub http_tools: Vec<crate::http_tools::HttpToolConfig>,
     /// Discovered agents' skills as tools (see [`crate::multi`]).
     pub peers: PeerToolsConfig,
     /// Sub-agents offered as `delegate_<name>` tools.
@@ -85,6 +90,8 @@ impl<X: Default> Default for LlmAgentConfig<X> {
             mcp: crate::mcp::McpConfig::default(),
             tools: ToolPolicy::default(),
             limits: Limits::default(),
+            web: WebConfig::default(),
+            http_tools: Vec::new(),
             peers: PeerToolsConfig::default(),
             subagents: Vec::new(),
             card: CardConfig::default(),
@@ -262,6 +269,26 @@ impl<E: LlmExtension> LlmAgent<E> {
         };
 
         let mut tools = ToolSet::new();
+        let web = config
+            .web
+            .build(&provider.capabilities())
+            .map_err(|e| config_err("web", e))?;
+        tools.extend(web.tools);
+        tools.extend(
+            crate::http_tools::build(&config.http_tools)
+                .map_err(|e| config_err("http_tools", e))?,
+        );
+        for def in &web.server_tools {
+            let name = def["name"].as_str().unwrap_or_default();
+            if config.tools.approval_for(name).is_some() {
+                return Err(config_err(
+                    "tools.approval",
+                    format!(
+                        "`{name}` runs on the provider's side and can't wait for an approval; use a client-side backend"
+                    ),
+                ));
+            }
+        }
         if config.knowledge.path.is_some() {
             let kb = Knowledge::load(&config.knowledge).map_err(|e| config_err("knowledge", e))?;
             if kb.is_empty() {
@@ -293,7 +320,11 @@ impl<E: LlmExtension> LlmAgent<E> {
             mut instructions,
             ..
         } = builder;
-        if !tools.is_empty() || config.peers.enabled || !config.subagents.is_empty() {
+        if !tools.is_empty()
+            || !web.server_tools.is_empty()
+            || config.peers.enabled
+            || !config.subagents.is_empty()
+        {
             instructions.push_str("\n\n");
             instructions.push_str(UNTRUSTED_HINT);
         }
@@ -305,6 +336,7 @@ impl<E: LlmExtension> LlmAgent<E> {
         names.sort();
         let chat = LlmHandler::new(provider, tools, &config.llm)
             .with_system_prompt(instructions)
+            .with_server_tools(web.server_tools)
             .with_tool_policy(config.tools)
             .with_limits(config.limits)
             .with_peer_tools(config.peers)

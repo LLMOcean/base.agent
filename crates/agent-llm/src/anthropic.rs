@@ -134,8 +134,8 @@ impl AnthropicClient {
         if !output_config.is_empty() {
             body["output_config"] = Value::Object(output_config);
         }
-        if !req.tools.is_empty() {
-            body["tools"] = req
+        if !req.tools.is_empty() || !req.server_tools.is_empty() {
+            let mut tools: Vec<Value> = req
                 .tools
                 .iter()
                 .map(|t| {
@@ -148,6 +148,8 @@ impl AnthropicClient {
                     })
                 })
                 .collect();
+            tools.extend(req.server_tools.iter().cloned());
+            body["tools"] = Value::Array(tools);
         }
         if self.fallbacks() {
             body["fallbacks"] = json!("default");
@@ -225,6 +227,15 @@ impl LlmProvider for AnthropicClient {
             prompt_caching: true,
             eager_input_streaming: self.cfg.eager_input_streaming,
             structured_output: true,
+            server_web_search: match self.platform {
+                Platform::Direct { .. } => Some("web_search_20260209"),
+                Platform::Vertex { .. } => Some("web_search_20250305"),
+                Platform::Bedrock { .. } => None,
+            },
+            server_web_fetch: match self.platform {
+                Platform::Direct { .. } => Some("web_fetch_20260209"),
+                _ => None,
+            },
         }
     }
 
@@ -440,6 +451,7 @@ mod tests {
             model: Some("claude-haiku-5-5".into()),
             max_tokens: Some(100),
             effort: Some("low".into()),
+            server_tools: vec![json!({"type": "web_search_20260209", "name": "web_search"})],
         };
         let body = client().body(&req);
         assert_eq!(body["model"], "claude-haiku-5-5");
@@ -466,6 +478,11 @@ mod tests {
             json!([{"type": "tool_result", "tool_use_id": "t1", "content": "ok", "is_error": false}])
         );
         assert_eq!(body["tools"][0]["eager_input_streaming"], true);
+        assert_eq!(
+            body["tools"][1],
+            json!({"type": "web_search_20260209", "name": "web_search"}),
+            "server tools follow client tools"
+        );
         assert_eq!(body["fallbacks"], "default");
         assert!(body.get("thinking").is_none() && body.get("temperature").is_none());
     }

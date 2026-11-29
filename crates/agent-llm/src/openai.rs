@@ -171,6 +171,8 @@ impl LlmProvider for OpenAiClient {
             prompt_caching: false,
             eager_input_streaming: true,
             structured_output: self.cfg.openai.structured_output,
+            server_web_search: None,
+            server_web_fetch: None,
         }
     }
 

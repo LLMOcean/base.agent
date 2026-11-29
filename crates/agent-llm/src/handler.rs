@@ -32,6 +32,7 @@ pub struct LlmHandler {
     peers: Option<Arc<PeerTools>>,
     subagents: Arc<Vec<SubagentConfig>>,
     recorder: Option<Arc<dyn Recorder>>,
+    server_tools: Arc<Vec<serde_json::Value>>,
     max_tool_rounds: u32,
     edit_interval: Duration,
 }
@@ -49,6 +50,7 @@ impl LlmHandler {
             peers: None,
             subagents: Arc::default(),
             recorder: None,
+            server_tools: Arc::default(),
             max_tool_rounds: config.max_tool_rounds,
             edit_interval: Duration::from_millis(config.stream_edit_interval_ms),
         }
@@ -98,6 +100,14 @@ impl LlmHandler {
     #[must_use]
     pub fn with_recorder(mut self, recorder: Option<Arc<dyn Recorder>>) -> Self {
         self.recorder = recorder;
+        self
+    }
+
+    /// Provider-run tools to offer (e.g. Claude's `web_search`), filtered by the tool policy's
+    /// roles like client tools.
+    #[must_use]
+    pub fn with_server_tools(mut self, tools: Vec<serde_json::Value>) -> Self {
+        self.server_tools = Arc::new(tools);
         self
     }
 
@@ -167,6 +177,7 @@ impl Handler for LlmHandler {
         let request = ModelRequest {
             system: self.system(ctx),
             messages,
+            server_tools: Vec::new(),
             ..ModelRequest::default()
         };
         let user = format!("{}/{}", msg.channel, msg.sender.id);
@@ -221,6 +232,17 @@ impl Handler for LlmHandler {
             })
             .collect();
         tools.extend(subs);
+        let mut request = request;
+        request.server_tools = self
+            .server_tools
+            .iter()
+            .filter(|t| {
+                t["name"]
+                    .as_str()
+                    .is_some_and(|name| self.policy.allows(name, &tool_ctx.roles))
+            })
+            .cloned()
+            .collect();
 
         // Tasks and channels without edits: one reply at the end.
         if is_task || !ctx.capabilities().edits {
