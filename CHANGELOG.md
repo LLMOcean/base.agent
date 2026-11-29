@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 ## [Unreleased]
 
 ### Added
+- `.env` loading at startup (`BASE_AGENT_ENV_FILE` for another file): set variables take
+  precedence; parse errors don't echo line contents. `.env.example`.
+- `config/shared-dev.yaml`: the echo agent on the shared dev Matrix server.
 - M8 permissions & safety: `access:` config (`AccessConfig`/`AccessPolicy`: roles from user
   patterns incl. `channel/` prefixes, default roles, chat/command/skill requirements) enforced by
   the router; `Router::{restrict, restrict_skill, require_approval}`; `TurnContext::{roles,

@@ -23,6 +23,10 @@ cargo test --workspace
 Type `hello`, `!echo hi` or `!help`. Ctrl-C or Ctrl-D to stop. Logs go to stderr
 (`RUST_LOG=debug` for more).
 
+**Secrets** (passwords, tokens, API keys) come from environment variables. For local runs, put
+them in `.env` (copy `.env.example`; it's gitignored): the agent loads it from the current folder
+at startup, and variables already set in the environment win.
+
 ## Matrix (local dev stack)
 
 Requires Docker. Starts Synapse and Element Web on ports 8018/8088 (not 8008/8080, so it can

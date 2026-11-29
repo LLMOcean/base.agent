@@ -53,7 +53,9 @@ breaking change to the public API (`agent_core::prelude`, the `Agent`/`Handler`/
    (IDs, sender ID, channel, handler, outcome, latency). No message bodies, no LLM prompts or
    completions, unless behind an explicit debug flag that is off by default and documented.
 4. **No secrets in the repo.** Tokens, passwords and keys come from environment variables or a
-   secret manager. Never commit `.env`, crypto stores, or real `config/agent.yaml` secrets.
+   secret manager (locally: `.env`, loaded at startup without overriding set variables; keep
+   `.env.example` in sync with new secrets). Never commit `.env`, crypto stores, or real
+   `config/agent.yaml` secrets, and never print secret values (errors name positions only).
 5. **LLM is optional.** LLM and MCP code lives in its own crates (`agent-llm`, `agent-mcp`) that an
    agent depends on only if it uses them. Core crates must compile and work without them.
    `agent-llm` sends conversation text to the model provider — that is its purpose — but never

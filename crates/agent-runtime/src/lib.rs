@@ -46,10 +46,16 @@ pub struct Args {
 /// Parse arguments, load config, start channels and run until shutdown (Ctrl-C / SIGTERM,
 /// or every channel finishing).
 pub async fn run<A: Agent>() -> anyhow::Result<()> {
+    // First, so `.env` can provide everything below (config path, secrets, RUST_LOG, API keys).
+    let env_file = load_env_file()?;
     let args = Args::parse();
     let cfg: Config<A::Config> = config::load(&args.config)?;
     // Flushes pending trace spans when dropped at the end of `run`.
     let _telemetry = agent_telemetry::init(&cfg.telemetry, DEFAULT_LOG_FILTER, &cfg.identity.id)?;
+    if let Some((path, count)) = &env_file {
+        // Names and values stay out of the log: they are usually secrets.
+        tracing::info!(file = %path.display(), variables = count, "loaded environment file (already-set variables kept)");
+    }
     let settings = cfg.settings();
     let identity: AgentIdentity = cfg.identity.into();
     let channels = build_channels(&cfg.channels, &args.channel, &identity)?;
@@ -61,6 +67,35 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
     tokio::spawn(shutdown_on_signal(shutdown.clone()));
 
     run_with::<A>(identity, cfg.agent, channels, settings, shutdown).await
+}
+
+/// Load `.env` (or the file in `BASE_AGENT_ENV_FILE`) into the process environment.
+/// Variables that are already set win, so real environment variables, CI secrets and container
+/// env always override the file. A missing `.env` is fine; a missing explicit file is an error.
+fn load_env_file() -> anyhow::Result<Option<(PathBuf, usize)>> {
+    let explicit = std::env::var_os("BASE_AGENT_ENV_FILE").map(PathBuf::from);
+    let path = explicit.clone().unwrap_or_else(|| PathBuf::from(".env"));
+    if !path.exists() {
+        if let Some(path) = explicit {
+            anyhow::bail!("BASE_AGENT_ENV_FILE: {} not found", path.display());
+        }
+        return Ok(None);
+    }
+    // Validate first. Errors name the position only: a malformed line is often a secret.
+    let mut count = 0;
+    let entries = dotenvy::from_path_iter(&path)
+        .map_err(|_| anyhow::anyhow!("cannot read {}", path.display()))?;
+    for entry in entries {
+        if entry.is_err() {
+            anyhow::bail!(
+                "{}: invalid line after {count} valid entries (expected KEY=value; quote values with spaces)",
+                path.display()
+            );
+        }
+        count += 1;
+    }
+    dotenvy::from_path(&path).map_err(|_| anyhow::anyhow!("cannot load {}", path.display()))?;
+    Ok(Some((path, count)))
 }
 
 /// Default log filter when `RUST_LOG` is unset. matrix-sdk logs routine 404s (e.g. missing

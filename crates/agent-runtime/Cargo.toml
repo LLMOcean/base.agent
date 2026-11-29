@@ -26,6 +26,7 @@ channel-matrix = { workspace = true, optional = true }
 channel-mattermost = { workspace = true, optional = true }
 channel-nats = { workspace = true, optional = true }
 clap.workspace = true
+dotenvy = "0.15"
 figment.workspace = true
 serde.workspace = true
 regex = "1"
