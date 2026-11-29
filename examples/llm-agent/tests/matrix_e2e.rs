@@ -3,7 +3,8 @@
 
 //! The LLM agent on real Matrix (dev stack), with a mock Claude API and the real MCP demo
 //! server: alice sees one encrypted message that is edited until it holds the full answer; and
-//! a tool that needs approval runs only after admin reacts ✅ to the agent's request.
+//! a tool that needs approval runs only after admin reacts ✅ to the agent's request; and one
+//! LLM agent delegates to another through a peer-skill tool (an A2A task over Matrix).
 //!
 //! ```bash
 //! ./deploy/dev.sh up
@@ -410,4 +411,213 @@ async fn gated_tool_runs_after_an_admin_reacts_on_matrix() {
     syncs.iter().for_each(tokio::task::JoinHandle::abort);
     let _ = room.leave().await;
     let _ = std::fs::remove_dir_all(&store);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dev stack: ./deploy/dev.sh up"]
+async fn llm_agent_delegates_to_a_peer_llm_agent_over_matrix() {
+    let homeserver = env("E2E_HOMESERVER", "http://localhost:8018");
+    let run = format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let registry = format!("#e2e-llm-agents-{run}:localhost");
+    let matrix = |user: &str, password: &str| {
+        let store = std::env::temp_dir().join(format!("base-agent-{}-{run}", &user[1..9]));
+        (
+            MatrixConfig {
+                enabled: true,
+                homeserver: homeserver.clone(),
+                user: user.into(),
+                password: Some(password.into()),
+                device_name: "base-agent-e2e".into(),
+                store_path: store.clone(),
+                store_passphrase: Some("e2e".into()),
+                invite_allowlist: vec!["*:localhost".into()],
+                registry_room: Some(registry.clone()),
+                create_registry_room: true,
+                ..MatrixConfig::default()
+            },
+            store,
+        )
+    };
+    let llm = |mock: &MockServer| LlmConfig {
+        api_key: Some("test-key".into()),
+        base_url: Some(mock.base_url.clone()),
+        stream_edit_interval_ms: 300,
+        ..LlmConfig::default()
+    };
+
+    // The worker ("Billing") answers `refund` tasks with its own (mock) model.
+    let worker_mock =
+        MockServer::anthropic(vec![answer(&["Refund R-1 issued for order 4711."])]).await;
+    let mut worker_cfg = LlmAgentConfig {
+        llm: llm(&worker_mock),
+        ..LlmAgentConfig::default()
+    };
+    worker_cfg.card.name = Some("Billing".into());
+    worker_cfg.skills = vec![agent_llm::SkillConfig {
+        id: "refund".into(),
+        description: "Refunds an order.".into(),
+        prompt: Some("Refund request: {text}".into()),
+        ..Default::default()
+    }];
+    let (worker_matrix, worker_store) = matrix(
+        "@e2e-worker:localhost",
+        &env("E2E_WORKER_PASSWORD", "e2e-worker-dev-password"),
+    );
+    let worker = agent_runtime::testing::start_ready::<LlmAgent>(
+        AgentIdentity {
+            id: "e2e-worker".into(),
+            name: "Billing".into(),
+            user_ids: vec![],
+        },
+        worker_cfg,
+        vec![Arc::new(MatrixChannel::new(worker_matrix).unwrap()) as Arc<dyn ChannelAdapter>],
+        Settings::default(),
+        Duration::from_secs(90),
+    )
+    .await
+    .unwrap();
+
+    // The orchestrator offers discovered skills as tools; its model calls the refund skill.
+    let orch_mock = MockServer::anthropic(vec![
+        response(
+            vec![tool_use(
+                0,
+                "toolu_1",
+                "ask_billing__refund",
+                &["{\"text\": \"refund order 4711\"}"],
+            )],
+            "tool_use",
+        ),
+        answer(&["Done: billing issued refund R-1."]),
+    ])
+    .await;
+    let mut orch_cfg = LlmAgentConfig {
+        llm: llm(&orch_mock),
+        ..LlmAgentConfig::default()
+    };
+    orch_cfg.peers.enabled = true;
+    let (orch_matrix, orch_store) = matrix(
+        "@e2e-orch:localhost",
+        &env("E2E_ORCH_PASSWORD", "e2e-orch-dev-password"),
+    );
+    let orch = agent_runtime::testing::start_ready::<LlmAgent>(
+        AgentIdentity {
+            id: "e2e-orch".into(),
+            name: "Helper".into(),
+            user_ids: vec![],
+        },
+        orch_cfg,
+        vec![Arc::new(MatrixChannel::new(orch_matrix).unwrap()) as Arc<dyn ChannelAdapter>],
+        Settings::default(),
+        Duration::from_secs(90),
+    )
+    .await
+    .unwrap();
+
+    // Alice DMs the orchestrator and watches its (streamed, edited) answer.
+    let alice = matrix_sdk::Client::builder()
+        .homeserver_url(&homeserver)
+        .build()
+        .await
+        .unwrap();
+    alice
+        .matrix_auth()
+        .login_username("alice", &env("E2E_ALICE_PASSWORD", "alice-dev-password"))
+        .send()
+        .await
+        .unwrap();
+    alice.sync_once(SyncSettings::default()).await.unwrap();
+    let orch_id: OwnedUserId = "@e2e-orch:localhost".parse().unwrap();
+    let latest: Arc<Mutex<Option<String>>> = Arc::default();
+    let (seen, from) = (latest.clone(), orch_id.clone());
+    alice.add_event_handler(move |ev: OriginalSyncRoomMessageEvent| {
+        let (seen, from) = (seen.clone(), from.clone());
+        async move {
+            if ev.sender != from {
+                return;
+            }
+            let text = match &ev.content.relates_to {
+                Some(Relation::Replacement(r)) => body(&r.new_content.msgtype),
+                _ => body(&ev.content.msgtype),
+            };
+            if text.is_some() {
+                *seen.lock().unwrap() = text;
+            }
+        }
+    });
+    let syncer = alice.clone();
+    let alice_sync = tokio::spawn(async move {
+        let _ = syncer
+            .sync(SyncSettings::default().timeout(Duration::from_secs(5)))
+            .await;
+    });
+    let room = alice.create_dm(&orch_id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(Some(m)) = room.get_member(&orch_id).await
+                && *m.membership() == MembershipState::Join
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("orchestrator did not join");
+
+    room.send(RoomMessageEventContent::text_plain(
+        "Please refund order 4711.",
+    ))
+    .await
+    .unwrap();
+    let expected = "Done: billing issued refund R-1.";
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if latest.lock().unwrap().as_deref() == Some(expected) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "final answer never shown; last: {:?}",
+            latest.lock().unwrap()
+        )
+    });
+
+    // The orchestrator's model saw the billing skill as a tool, and its result came back.
+    let tools: Vec<String> = orch_mock.requests()[0].body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        tools.contains(&"ask_billing__refund".to_owned()),
+        "{tools:?}"
+    );
+    let result = &orch_mock.requests()[1].body["messages"][2]["content"][0];
+    assert_eq!(result["content"], "Refund R-1 issued for order 4711.");
+    assert_eq!(result["is_error"], false);
+    // The worker's model got the task through its skill prompt.
+    assert_eq!(
+        worker_mock.requests()[0].body["messages"],
+        serde_json::json!([{"role": "user", "content": "Refund request: refund order 4711"}])
+    );
+    eprintln!("orchestrator delegated the refund to the billing agent over Matrix");
+
+    orch.shutdown().await.unwrap();
+    worker.shutdown().await.unwrap();
+    alice_sync.abort();
+    let _ = room.leave().await;
+    let _ = std::fs::remove_dir_all(&orch_store);
+    let _ = std::fs::remove_dir_all(&worker_store);
 }

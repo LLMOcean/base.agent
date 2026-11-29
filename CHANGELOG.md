@@ -74,7 +74,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 - `agent_runtime::run_built`: run an already-built agent (tests, evals).
 - `docs/LLM.md`: building LLM agents (config, tools, knowledge, workflows, safety,
   multi-agent, evals, metrics).
-- Dev stack: Matrix account `e2e-tools` for the tool-approval e2e test.
+- Dev stack: Matrix accounts `e2e-tools` (tool-approval e2e test), `e2e-orch` and `e2e-worker`
+  (an LLM agent delegating to another through a peer-skill tool over Matrix).
 - `agent-core`: `PeerClient` (`TurnContext::peer_client`), a cloneable handle for peer
   discovery and tasks.
 - `agent-runtime`: `testing::start_ready` starts an agent and waits for `/readyz`; the Matrix
