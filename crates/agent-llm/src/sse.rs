@@ -149,6 +149,7 @@ impl Turn {
             Some("tool_use") => StopReason::ToolUse,
             Some("max_tokens") => StopReason::MaxTokens,
             Some("refusal") => StopReason::Refusal,
+            Some("pause_turn") => StopReason::PauseTurn,
             Some(other) => StopReason::Other(other.to_owned()),
         };
         let n = |k: &str| self.usage[k].as_u64().unwrap_or_default();

@@ -148,6 +148,25 @@ impl ChannelAdapter for MemoryChannel {
         Ok(Self::dm(user_id))
     }
 
+    /// Inline attachments (`source: {"data": "<base64>"}`), as NATS carries them.
+    async fn fetch_attachment(
+        &self,
+        attachment: &agent_core::Attachment,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        use base64::Engine;
+        let data = attachment.source["data"]
+            .as_str()
+            .ok_or_else(|| Error::channel(self.id.as_str(), "not an inline attachment"))?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|e| Error::channel(self.id.as_str(), e))?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(Error::channel(self.id.as_str(), "attachment too large"));
+        }
+        Ok(bytes)
+    }
+
     async fn send(&self, out: Outgoing) -> Result<MessageId> {
         self.outbound
             .send(out)

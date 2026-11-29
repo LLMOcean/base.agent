@@ -109,6 +109,12 @@ pub async fn run_chat(
                 outcome.stop = ChatStop::Truncated;
                 return Ok(outcome);
             }
+            StopReason::PauseTurn if round < max_rounds.max(1) => {
+                // A server-side tool loop (e.g. web search) paused: send the conversation with
+                // the paused response again, without a new user message; the API resumes.
+                outcome.text = join(shown, &response.text());
+                request.messages.push(response.message);
+            }
             StopReason::ToolUse if !response.tool_calls().is_empty() => {
                 outcome.text = join(shown, &response.text());
                 let names: Vec<String> = response
@@ -196,6 +202,7 @@ fn finish_reason(stop: &StopReason) -> &str {
         StopReason::EndTurn => "end_turn",
         StopReason::ToolUse => "tool_use",
         StopReason::MaxTokens => "max_tokens",
+        StopReason::PauseTurn => "pause_turn",
         StopReason::Refusal => "refusal",
         StopReason::Other(o) => o,
     }
@@ -371,6 +378,33 @@ mod tests {
                 is_error: false
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn pause_turn_resends_the_paused_response_without_a_new_user_message() {
+        let paused = MockReply {
+            stop: StopReason::PauseTurn,
+            ..MockReply::text("Searching…")
+        };
+        let mock = MockProvider::new([paused, MockReply::text("Found it.")]);
+        let out = run_chat(
+            &mock,
+            &tools(),
+            &ToolContext::detached(),
+            request("go"),
+            5,
+            &mut NullSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.text, "Searching…\n\nFound it.");
+        let second = &mock.requests()[1].messages;
+        assert_eq!(
+            second.len(),
+            2,
+            "user + the paused assistant response, nothing added"
+        );
+        assert_eq!(second[1].role, Role::Assistant);
     }
 
     #[tokio::test]

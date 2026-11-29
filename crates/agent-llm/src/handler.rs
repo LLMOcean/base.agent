@@ -32,6 +32,8 @@ pub struct LlmHandler {
     peers: Option<Arc<PeerTools>>,
     subagents: Arc<Vec<SubagentConfig>>,
     recorder: Option<Arc<dyn Recorder>>,
+    server_tools: Arc<Vec<serde_json::Value>>,
+    files: crate::files::FilesConfig,
     max_tool_rounds: u32,
     edit_interval: Duration,
 }
@@ -49,6 +51,8 @@ impl LlmHandler {
             peers: None,
             subagents: Arc::default(),
             recorder: None,
+            server_tools: Arc::default(),
+            files: crate::files::FilesConfig::default(),
             max_tool_rounds: config.max_tool_rounds,
             edit_interval: Duration::from_millis(config.stream_edit_interval_ms),
         }
@@ -98,6 +102,21 @@ impl LlmHandler {
     #[must_use]
     pub fn with_recorder(mut self, recorder: Option<Arc<dyn Recorder>>) -> Self {
         self.recorder = recorder;
+        self
+    }
+
+    /// Provider-run tools to offer (e.g. Claude's `web_search`), filtered by the tool policy's
+    /// roles like client tools.
+    #[must_use]
+    pub fn with_server_tools(mut self, tools: Vec<serde_json::Value>) -> Self {
+        self.server_tools = Arc::new(tools);
+        self
+    }
+
+    /// How files and images sent with a message reach the model (see [`crate::files`]).
+    #[must_use]
+    pub fn with_files(mut self, files: crate::files::FilesConfig) -> Self {
+        self.files = files;
         self
     }
 
@@ -158,15 +177,22 @@ impl Handler for LlmHandler {
         if input.trim().is_empty() {
             return Ok(Reply::text("What would you like to know?"));
         }
-        let messages = if is_task {
+        let mut messages = if is_task {
             // Tasks are self-contained: no chat history.
             vec![Message::user(input)]
         } else {
             build_messages(ctx.history(), msg, &input)
         };
+        if !is_task && self.files.enabled && !msg.content.attachments.is_empty() {
+            let parts = crate::files::attachment_parts(ctx, msg, &self.files).await;
+            if let Some(last) = messages.last_mut() {
+                last.parts.extend(parts);
+            }
+        }
         let request = ModelRequest {
             system: self.system(ctx),
             messages,
+            server_tools: Vec::new(),
             ..ModelRequest::default()
         };
         let user = format!("{}/{}", msg.channel, msg.sender.id);
@@ -221,6 +247,17 @@ impl Handler for LlmHandler {
             })
             .collect();
         tools.extend(subs);
+        let mut request = request;
+        request.server_tools = self
+            .server_tools
+            .iter()
+            .filter(|t| {
+                t["name"]
+                    .as_str()
+                    .is_some_and(|name| self.policy.allows(name, &tool_ctx.roles))
+            })
+            .cloned()
+            .collect();
 
         // Tasks and channels without edits: one reply at the end.
         if is_task || !ctx.capabilities().edits {

@@ -1,4 +1,4 @@
-use agent_core::{Content, Envelope, MessageKind, Outgoing, Sender};
+use agent_core::{Attachment, AttachmentKind, Content, Envelope, MessageKind, Outgoing, Sender};
 use serde::{Deserialize, Serialize};
 
 use crate::NATS_CHANNEL;
@@ -45,6 +45,18 @@ pub struct WireMessage {
     /// Set when this message is a reaction (`key`, e.g. "✅") to message `to`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reaction: Option<WireReaction>,
+    /// Small files sent inline (NATS has no media store; mind the server's max payload).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<WireAttachment>,
+}
+
+/// An inline attachment: `data` is standard base64.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireAttachment {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    pub data: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +88,21 @@ impl WireMessage {
         };
         if let Some(payload) = self.payload {
             content = content.with_payload(payload);
+        }
+        for a in self.attachments {
+            let image = a.mime.as_deref().is_some_and(|m| m.starts_with("image/"));
+            content = content.with_attachment(Attachment {
+                kind: if image {
+                    AttachmentKind::Image
+                } else {
+                    AttachmentKind::File
+                },
+                // base64 length × 3/4 ≈ decoded size
+                size: Some(a.data.len() as u64 / 4 * 3),
+                mime: a.mime,
+                name: a.name,
+                source: serde_json::json!({ "data": a.data }),
+            });
         }
         let kind = if self.edit_of.is_some() {
             MessageKind::Edit
@@ -111,6 +138,7 @@ impl WireMessage {
             payload: out.content.payload.clone(),
             edit_of: None,
             reaction: None,
+            attachments: Vec::new(),
         }
     }
 }

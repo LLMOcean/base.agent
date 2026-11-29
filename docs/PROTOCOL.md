@@ -122,9 +122,15 @@ plus any configured shared subjects. Messages are JSON; unknown fields are ignor
   "agent": true,                     // set by agents
   "payload": { "v": 1, "kind": "task", … },   // optional, as above
   "edit_of": "…",                    // optional; edits are ignored by default
-  "reaction": {"to": "<message id>", "key": "✅"}   // optional; a reaction (approvals)
+  "reaction": {"to": "<message id>", "key": "✅"},  // optional; a reaction (approvals)
+  "attachments": [{"name": "pic.png", "mime": "image/png", "data": "<base64>"}]  // optional
 }
 ```
+
+Attachments are inline (NATS has no media store): keep them small, within the server's
+`max_payload` (1 MB by default). Matrix (`m.image` / `m.file`, encrypted media included) and
+Mattermost (post `file_ids`) use the platform's own media; agents download attachments on
+demand and never store them.
 
 Agents reply to `reply_to` (or the NATS reply subject); when answering in a direct
 conversation they set `reply_to` to their own inbox. With `jetstream: true` the inbox is a

@@ -1131,3 +1131,128 @@ async fn llm_and_tool_metrics_are_exported_without_content() {
     assert!(!metrics.contains("4711"), "no message content in metrics");
     running.shutdown().await.unwrap();
 }
+
+// ---- web tools ----------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn claude_web_search_is_a_server_tool_filtered_by_role() {
+    let mock = MockServer::anthropic(vec![answer(&["Searched."]), answer(&["Plain."])]).await;
+    let mut cfg = config(&mock);
+    cfg.web =
+        serde_json::from_value(json!({"search": {"backend": "claude", "max_uses": 3}})).unwrap();
+    cfg.tools.roles.insert("web_*".into(), vec!["admin".into()]);
+    let mut t = start_with::<LlmAgent>(cfg, false, admin_settings());
+
+    t.h.inject(from(ADMIN, "Admin", "dm-admin", "m1", "news?"))
+        .await;
+    assert_eq!(t.next().await.content.text, "Searched.");
+    t.h.inject(dm("m2", "news?")).await;
+    assert_eq!(t.next().await.content.text, "Plain.");
+
+    let tools = |i: usize| {
+        mock.requests()[i].body["tools"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let server: Vec<Value> = tools(0)
+        .into_iter()
+        .filter(|t| t.get("type").is_some())
+        .collect();
+    assert_eq!(
+        server,
+        [json!({"type": "web_search_20260209", "name": "web_search", "max_uses": 3})]
+    );
+    assert!(
+        tools(1).iter().all(|t| t["name"] != "web_search"),
+        "users without the role don't get web search"
+    );
+    t.stop().await;
+}
+
+// ---- files & vision -----------------------------------------------------------------------------
+
+fn with_files(id: &str, text: &str) -> Envelope {
+    use base64::Engine;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let png = [0x89u8, b'P', b'N', b'G', 1, 2, 3];
+    let mut env = dm(id, text);
+    env.content = Content::text(text)
+        .with_attachment(Attachment {
+            kind: AttachmentKind::Image,
+            name: "screenshot.png".into(),
+            mime: Some("image/png".into()),
+            size: Some(png.len() as u64),
+            source: json!({"data": b64(&png)}),
+        })
+        .with_attachment(Attachment {
+            kind: AttachmentKind::File,
+            name: "notes.txt".into(),
+            mime: None,
+            size: Some(11),
+            source: json!({"data": b64(b"hello notes")}),
+        })
+        .with_attachment(Attachment {
+            kind: AttachmentKind::File,
+            name: "huge.pdf".into(),
+            mime: Some("application/pdf".into()),
+            size: Some(50_000_000),
+            source: json!({"data": ""}),
+        });
+    env
+}
+
+#[tokio::test]
+async fn images_and_files_reach_claude_as_blocks() {
+    let mock = MockServer::anthropic(vec![answer(&["A login form."])]).await;
+    let mut t = start_agent(config(&mock), false);
+    t.h.inject(with_files("m1", "What is this?")).await;
+    assert_eq!(t.next().await.content.text, "A login form.");
+
+    let content = mock.requests()[0].body["messages"][0]["content"].clone();
+    let blocks = content.as_array().expect("multi-part user message");
+    assert_eq!(blocks[0], json!({"type": "text", "text": "What is this?"}));
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[1]["source"]["media_type"], "image/png");
+    assert_eq!(blocks[1]["source"]["data"], "iVBORwECAw==");
+    assert!(
+        blocks[2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("<file name=\"notes.txt\">\nhello notes")
+    );
+    assert!(
+        blocks[3]["text"]
+            .as_str()
+            .unwrap()
+            .contains("huge.pdf: too large to read"),
+        "too large"
+    );
+    t.stop().await;
+}
+
+#[tokio::test]
+async fn images_reach_openai_compatible_models_as_data_urls() {
+    use agent_llm::ProviderKind;
+    use agent_llm::testing::openai;
+    let mock = MockServer::openai(vec![openai::answer(&["A login form."])]).await;
+    let mut cfg = config(&mock);
+    cfg.llm.provider = ProviderKind::Openai;
+    cfg.llm.model = "vision-test".into();
+    let mut t = start_agent(cfg, false);
+    t.h.inject(with_files("m1", "What is this?")).await;
+    assert_eq!(t.next().await.content.text, "A login form.");
+    let user = mock.requests()[0].body["messages"][1].clone();
+    assert_eq!(user["content"][0]["type"], "text");
+    assert!(
+        user["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("What is this?")
+    );
+    assert_eq!(
+        user["content"][1]["image_url"]["url"],
+        "data:image/png;base64,iVBORwECAw=="
+    );
+    t.stop().await;
+}

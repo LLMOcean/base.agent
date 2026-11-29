@@ -71,7 +71,41 @@ The schema comes from the type (doc comments become descriptions), inputs are va
 the function runs, and `Err(e)` goes back to the model as an error it can recover from. Tools
 see a `ToolContext`: sender, roles, conversation, peers.
 
-## 4. Knowledge
+## 4. Web, APIs and files
+
+```yaml
+agent:
+  web:
+    fetch: { enabled: true, deny_domains: ["*.corp.example.com"] }  # web_fetch tool
+    search: { backend: claude }       # claude | brave | tavily | searxng
+  http_tools:                         # your REST APIs as typed tools
+    - name: get_order
+      description: Look up an order by its number.
+      url: "https://shop.internal/api/orders/{order_id}"
+      headers: { Authorization: "Bearer ${env:SHOP_TOKEN}" }
+  files: { enabled: true, max_bytes: 10000000 }   # images/PDFs/text files sent in chat
+```
+
+- `web_fetch` reaches only public addresses (every resolved address and every redirect is
+  checked, and the connection is pinned to the checked address), returns readable text, and
+  honors `allow_domains` / `deny_domains`.
+- `web_search` with `backend: claude` is Claude's server-side search (Claude API; the basic
+  version on Vertex; not on Bedrock). `brave` (`BRAVE_API_KEY`), `tavily` (`TAVILY_API_KEY`) and
+  `searxng` (`base_url`, self-hostable) run as normal tools. `fetch.native: true` uses Claude's
+  server-side fetch instead.
+- `http_tools`: the scheme and host are fixed in config; the model fills `{placeholders}`
+  (percent-encoded in the path and query; `"{x}"` in `body` keeps x's JSON type). `${env:NAME}`
+  values are read at startup and never logged. Default input schema: every placeholder as a
+  string; set `input_schema` for types, enums and descriptions.
+- Files: images (PNG, JPEG, GIF, WebP) and PDFs sent with a message go to the model as image /
+  document blocks (OpenAI-compatible: images only), text files as text. They are downloaded on
+  demand, in memory, never stored; history keeps an `[image: name]` placeholder.
+
+All of these are ordinary tools for the tool policy: `tools.roles` and `tools.approval` apply
+(server-side tools can be role-restricted, not approval-gated). Fetched pages and API
+responses are untrusted input.
+
+## 5. Knowledge
 
 ```yaml
 agent:
@@ -82,7 +116,7 @@ Files are loaded at startup, split at headings and searched with BM25 through th
 `search_knowledge` tool; answers cite `[source: file § heading]`. These are documents you ship,
 never chat messages. For large or changing corpora, use an MCP server for your search system.
 
-## 5. Workflows in code
+## 6. Workflows in code
 
 Not everything should be an open-ended agent. `Llm` gives single, typed model calls for
 handlers you write yourself (keep it from `LlmAgentBuilder::llm()`):
@@ -105,7 +139,7 @@ let final_text = llm.ask("Revise the release note.", &format!("{draft}\n\nReview
 
 Register such handlers in `LlmExtension::routes` (e.g. `r.command("triage", Triage { llm })`).
 
-## 6. Safety
+## 7. Safety
 
 ```yaml
 agent:
@@ -122,7 +156,7 @@ Approval-gated calls post a request in the conversation; ✅ (or `!approve <id>`
 ask). Tool output is marked untrusted in the system prompt; the outbound secret redaction and
 inbound guardrails apply to everything the agent sends and receives.
 
-## 7. Multi-agent
+## 8. Multi-agent
 
 ```yaml
 agent:
@@ -140,7 +174,7 @@ Peer tools run as agent-to-agent tasks over the channel (Matrix, NATS, Mattermos
 with a subset of the tools the current user may use, see only the task (not the chat), and can't
 delegate further.
 
-## 8. Evals
+## 9. Evals
 
 ```yaml
 # agent/evals/order-status.yaml
@@ -165,7 +199,7 @@ policy, runtime) with the scripted mock model: free and deterministic, for CI. `
 runs them against the configured model and grades `judge` rubrics with an LLM
 (`EVAL_JUDGE_MODEL` to use another model) — use it when you change prompts or models.
 
-## 9. Metrics and traces
+## 10. Metrics and traces
 
 `/metrics` (Prometheus): `agent_llm_requests_total{provider,model,outcome}`,
 `agent_llm_request_seconds`, `agent_llm_tokens_total{model,kind}`,

@@ -5,6 +5,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
 ## [Unreleased]
 
+### Added
+- Web tools (`agent_llm::web`, `agent.web`): `web_fetch` with SSRF protection (every resolved
+  address and redirect checked, connection pinned to the vetted address, host allow/deny globs,
+  size/time limits, HTML → text) and `web_search` via Claude's server-side search
+  (`web_search_20260209`; basic version on Vertex), Brave, Tavily or SearXNG; optional native
+  Claude `web_fetch`.
+- `ModelRequest::server_tools`, `ProviderCapabilities::{server_web_search, server_web_fetch}`,
+  `StopReason::PauseTurn` (the tool loop resends without a new user message);
+  `LlmHandler::with_server_tools`. Server tools are role-filtered; approval rules can't target
+  them.
+- HTTP API tools (`agent_llm::http_tools`, `agent.http_tools`): REST endpoints as typed tools
+  with a fixed host, percent-encoded placeholders, JSON body templates and `${env:NAME}`
+  header secrets.
+- Files & vision: `Content::attachments` (`Attachment`, `AttachmentKind`),
+  `ChannelAdapter::fetch_attachment` and `TurnContext::fetch_attachment` (on demand, in
+  memory). Matrix (`m.image`/`m.file`, encrypted media), Mattermost (post files) and NATS
+  (inline base64 `attachments`) deliver them; `agent.files` passes images and PDFs to the model
+  as `Part::Image` / `Part::Document` (OpenAI-compatible: images) and text files as text.
+- Dev stack: Matrix account `e2e-vision` (encrypted image e2e test).
+
 ## [2.0.0] - 2026-11-29
 
 The LLM toolkit: build LLM agents from config (Claude on the Claude API, Bedrock or Vertex, or

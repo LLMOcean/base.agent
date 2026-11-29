@@ -336,6 +336,24 @@ impl ChannelAdapter for NatsChannel {
         Ok(())
     }
 
+    async fn fetch_attachment(
+        &self,
+        attachment: &agent_core::Attachment,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        use base64::Engine;
+        let data = attachment.source["data"]
+            .as_str()
+            .ok_or_else(|| Error::channel(NATS_CHANNEL, "not an inline NATS attachment"))?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|e| Error::channel(NATS_CHANNEL, format!("attachment: {e}")))?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(Error::channel(NATS_CHANNEL, "attachment too large"));
+        }
+        Ok(bytes)
+    }
+
     async fn send(&self, out: Outgoing) -> Result<MessageId> {
         let id = uuid::Uuid::new_v4().simple().to_string();
         // Replies to a shared subject stay there; everything else is a direct conversation and

@@ -343,6 +343,38 @@ impl ChannelAdapter for MattermostChannel {
         Ok(())
     }
 
+    async fn fetch_attachment(
+        &self,
+        attachment: &agent_core::Attachment,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        if attachment.size.is_some_and(|s| s > max_bytes) {
+            return Err(err("attachment too large"));
+        }
+        let id = attachment.source["file_id"]
+            .as_str()
+            .filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric()))
+            .ok_or_else(|| err("not a Mattermost file"))?;
+        let mut resp = self
+            .http
+            .get(format!("{}/api/v4/files/{id}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(err)?;
+        if !resp.status().is_success() {
+            return Err(err(format!("file download: {}", resp.status())));
+        }
+        let mut data = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(err)? {
+            data.extend_from_slice(&chunk);
+            if data.len() as u64 > max_bytes {
+                return Err(err("attachment too large"));
+            }
+        }
+        Ok(data)
+    }
+
     async fn typing(&self, conversation: &ConversationId, on: bool) -> Result<()> {
         if !on {
             return Ok(()); // Mattermost clears typing indicators by itself

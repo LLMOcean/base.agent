@@ -1,6 +1,8 @@
 //! Matrix event ⇄ envelope conversion.
 
-use agent_core::{Content, Envelope, MessageKind, Outgoing, Result, Sender};
+use agent_core::{
+    Attachment, AttachmentKind, Content, Envelope, MessageKind, Outgoing, Result, Sender,
+};
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::relation::{InReplyTo, Reply, Thread};
 use matrix_sdk::ruma::events::room::message::{
@@ -50,11 +52,43 @@ pub(crate) fn content_json(
 }
 
 /// Text body of supported message types; `None` for media and other types (ignored for now).
-fn body(msgtype: &MessageType) -> Option<(&str, bool)> {
+/// Text, whether it's a notice, and the attachment (images and files).
+fn body(msgtype: &MessageType) -> Option<(String, bool, Option<Attachment>)> {
+    let media = |kind, name: &str, caption: Option<&str>, mime, size: Option<u64>, source| {
+        let label = match kind {
+            AttachmentKind::Image => "image",
+            AttachmentKind::File => "file",
+        };
+        let attachment = Attachment {
+            kind,
+            name: name.to_owned(),
+            mime,
+            size,
+            source,
+        };
+        let text = caption.map_or_else(|| format!("[{label}: {name}]"), ToOwned::to_owned);
+        Some((text, false, Some(attachment)))
+    };
     match msgtype {
-        MessageType::Text(t) => Some((&t.body, false)),
-        MessageType::Notice(n) => Some((&n.body, true)),
-        MessageType::Emote(e) => Some((&e.body, false)),
+        MessageType::Text(t) => Some((t.body.clone(), false, None)),
+        MessageType::Notice(n) => Some((n.body.clone(), true, None)),
+        MessageType::Emote(e) => Some((e.body.clone(), false, None)),
+        MessageType::Image(i) => media(
+            AttachmentKind::Image,
+            i.filename(),
+            i.caption(),
+            i.info.as_ref().and_then(|x| x.mimetype.clone()),
+            i.info.as_ref().and_then(|x| x.size).map(u64::from),
+            serde_json::to_value(&i.source).ok()?,
+        ),
+        MessageType::File(f) => media(
+            AttachmentKind::File,
+            f.filename(),
+            f.caption(),
+            f.info.as_ref().and_then(|x| x.mimetype.clone()),
+            f.info.as_ref().and_then(|x| x.size).map(u64::from),
+            serde_json::to_value(&f.source).ok()?,
+        ),
         _ => None,
     }
 }
@@ -89,7 +123,7 @@ pub(crate) async fn envelope(
         Some(Relation::Reply(r)) => reply_to = Some(r.in_reply_to.event_id.to_string()),
         _ => {}
     }
-    let (text, is_notice) = body(msgtype)?;
+    let (text, is_notice, attachment) = body(msgtype)?;
 
     let display_name = match room.get_member_no_sync(&ev.sender).await {
         Ok(Some(member)) => member.display_name().map(ToOwned::to_owned),
@@ -114,11 +148,17 @@ pub(crate) async fn envelope(
         MATRIX_CHANNEL,
         room.room_id().to_string(),
         sender,
-        match extras.payload {
-            Some(payload) if kind == MessageKind::Message => {
-                Content::text(text).with_payload(payload)
+        {
+            let mut content = match extras.payload {
+                Some(payload) if kind == MessageKind::Message => {
+                    Content::text(text).with_payload(payload)
+                }
+                _ => Content::text(text),
+            };
+            if let Some(a) = attachment {
+                content = content.with_attachment(a);
             }
-            _ => Content::text(text),
+            content
         },
     )
     .direct(is_direct(room).await)

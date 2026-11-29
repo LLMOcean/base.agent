@@ -28,6 +28,7 @@ anyhow = "1"
 async-trait = "0.1"
 # Claude on Bedrock: SigV4 (HMAC/SHA-256). Already in the tree via rustls; never `ring`.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+base64 = "0.22"
 # aws-lc-rs, not ring: matrix-sdk already uses aws-lc-rs, and two rustls providers in one
 # binary make rustls refuse to pick a default (runtime panic on the first TLS connection).
 async-nats = { version = "0.53", default-features = false, features = ["aws-lc-rs", "jetstream", "kv", "server_2_10"] }

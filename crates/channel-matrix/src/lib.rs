@@ -682,6 +682,36 @@ impl ChannelAdapter for MatrixChannel {
         Ok(())
     }
 
+    async fn fetch_attachment(
+        &self,
+        attachment: &agent_core::Attachment,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
+        use matrix_sdk::ruma::events::room::MediaSource;
+        if attachment.size.is_some_and(|s| s > max_bytes) {
+            return Err(err("attachment too large"));
+        }
+        let source: MediaSource = serde_json::from_value(attachment.source.clone()).map_err(err)?;
+        // Encrypted media is decrypted by the SDK; no cache (nothing is kept).
+        let data = self
+            .client()?
+            .media()
+            .get_media_content(
+                &MediaRequestParameters {
+                    source,
+                    format: MediaFormat::File,
+                },
+                false,
+            )
+            .await
+            .map_err(err)?;
+        if data.len() as u64 > max_bytes {
+            return Err(err("attachment too large"));
+        }
+        Ok(data)
+    }
+
     async fn publish_card(&self, card: &serde_json::Value) -> Result<()> {
         let Some(alias) = self.config.registry_room.clone() else {
             return Ok(());

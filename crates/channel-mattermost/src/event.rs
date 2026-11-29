@@ -1,7 +1,7 @@
 //! Mattermost WebSocket events → envelopes.
 
 use agent_core::a2a::{AGENT_MARKER, PAYLOAD_FIELD};
-use agent_core::{Content, Envelope, MessageKind, Sender};
+use agent_core::{Attachment, AttachmentKind, Content, Envelope, MessageKind, Sender};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -23,6 +23,25 @@ struct Post {
     props: Value,
     #[serde(default)]
     create_at: i64,
+    #[serde(default)]
+    metadata: PostMetadata,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PostMetadata {
+    #[serde(default)]
+    files: Vec<FileInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FileInfo {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    mime_type: String,
+    #[serde(default)]
+    size: u64,
 }
 
 pub(crate) struct Parsed {
@@ -61,7 +80,31 @@ pub(crate) fn parse(event: &Value, own_user_id: &str) -> Option<Parsed> {
         .and_then(|m| serde_json::from_str(m).ok())
         .unwrap_or_default();
 
-    let mut content = Content::text(post.message);
+    let mut text = post.message;
+    if text.trim().is_empty()
+        && let Some(f) = post.metadata.files.first()
+    {
+        let label = if f.mime_type.starts_with("image/") {
+            "image"
+        } else {
+            "file"
+        };
+        text = format!("[{label}: {}]", f.name);
+    }
+    let mut content = Content::text(text);
+    for f in post.metadata.files {
+        content = content.with_attachment(Attachment {
+            kind: if f.mime_type.starts_with("image/") {
+                AttachmentKind::Image
+            } else {
+                AttachmentKind::File
+            },
+            mime: (!f.mime_type.is_empty()).then_some(f.mime_type),
+            size: Some(f.size),
+            name: f.name,
+            source: serde_json::json!({ "file_id": f.id }),
+        });
+    }
     if kind == MessageKind::Message
         && let Some(payload) = props.get(PAYLOAD_FIELD)
     {
@@ -160,6 +203,21 @@ mod tests {
                 "mentions": serde_json::to_string(mentions).unwrap(),
             }
         })
+    }
+
+    #[test]
+    fn files_become_attachments() {
+        let post = json!({"id":"p9","user_id":"u-alice","channel_id":"c1","message":"",
+            "metadata":{"files":[{"id":"f1abc","name":"shot.png","mime_type":"image/png","size":1234}]}});
+        let event = json!({"event":"posted","data":{"post": post.to_string(), "channel_type":"D"}});
+        let env = parse(&event, "u-bot").unwrap().envelope;
+        assert_eq!(env.content.text, "[image: shot.png]");
+        let a = &env.content.attachments[0];
+        assert_eq!(
+            (a.kind, a.name.as_str(), a.size),
+            (AttachmentKind::Image, "shot.png", Some(1234))
+        );
+        assert_eq!(a.source, json!({"file_id": "f1abc"}));
     }
 
     #[test]

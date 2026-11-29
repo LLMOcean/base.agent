@@ -34,6 +34,7 @@ USERS=(
   "e2e-tools:e2e-tools-dev-password:no"
   "e2e-orch:e2e-orch-dev-password:no"
   "e2e-worker:e2e-worker-dev-password:no"
+  "e2e-vision:e2e-vision-dev-password:no"
   "llm-agent:llm-agent-dev-password:no"
 )
 [[ $AGENT == echo-agent ]] || USERS+=("$AGENT:$AGENT_DEV_PASSWORD:no")
