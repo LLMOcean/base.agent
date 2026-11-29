@@ -5,6 +5,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-29
+
+First release: the base-agent template (milestones M0–M8).
+
 ### Added
 - `.env` loading at startup (`BASE_AGENT_ENV_FILE` for another file): set variables take
   precedence; parse errors don't echo line contents. `.env.example`.
