@@ -21,7 +21,7 @@ If this repo is a fork, also read [`agent/README.md`](agent/README.md) for agent
 | Path | Owner | Rule |
 |---|---|---|
 | `crates/**` | Upstream framework | In a **fork**, do not edit. Framework changes go upstream. |
-| `examples/**`, `deploy/**`, `scripts/**`, `.github/**`, `docs/**` | Upstream | Same as above. |
+| `examples/**`, `deploy/**`, `scripts/**`, `.github/**`, `docs/**`, `.agents/**`, `.claude/**` | Upstream | Same as above. |
 | `agent/**` | Fork | The agent itself. Agent-specific code goes here only. |
 | `config/agent.yaml`, `agent/README.md` | Fork | Agent config and description. |
 | `config/agent.example.yaml` | Upstream | Reference config; keep in sync with config structs. |
@@ -108,6 +108,20 @@ All of fmt, clippy and tests must pass before a change is considered done.
 - Keep the "no plaintext in the Matrix store" test passing.
 - LLM agents: behavior changes (prompts, tools, models) get an eval scenario
   (`agent/evals/*.yaml`, see `docs/LLM.md`); CI runs them with the mock model.
+
+## Building an agent in a fork (start here)
+
+1. Skills for the common tasks are in `.agents/skills/` (Codex) and `.claude/skills/` (Claude
+   Code): `build-llm-agent`, `add-tool`, `add-handler`, `add-eval`, `debug-agent`,
+   `update-from-upstream`. Use them.
+2. After **every** change to `config/agent.yaml` or `agent/**`, run
+   `cargo run -q -p agent -- check --json` and fix all `error`s and `warning`s (typos come with
+   a "did you mean"). Claude Code does this automatically for config edits (project hook).
+3. Test with `agent_llm::testing::TestAgent` (LLM agents) and eval scenarios in
+   `agent/evals/`; `cargo test -p agent` must pass. Never call a real model in tests.
+4. `cargo run -q -p agent -- doctor --json` checks the live setup (logins, API key, MCP).
+5. Only edit fork-owned files (`agent/**`, `config/agent.yaml`, `agent/README.md`,
+   `.env.example`); refresh `config/agent.schema.json` with `cargo run -q -p agent -- schema`.
 
 ## Common tasks
 

@@ -270,6 +270,11 @@ for f in agent/src/lib.rs agent/tests/*.rs; do
 done
 sedi agent/README.md -e "1s|^# .*|# $(esc "$name")|"
 
+# The config schema (editor autocomplete, `agent check`) depends on the agent: regenerate it.
+if command -v cargo >/dev/null; then
+  cargo run -q -p agent -- schema >/dev/null || echo "warning: could not refresh config/agent.schema.json" >&2
+fi
+
 cat <<EOF
 Renamed the agent:
   identity.id    $id

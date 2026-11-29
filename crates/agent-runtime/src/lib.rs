@@ -100,7 +100,7 @@ pub async fn run<A: Agent>() -> anyhow::Result<()> {
             let schema = serde_json::to_string_pretty(&check::config_schema::<A>())?;
             if out.as_os_str() == "-" {
                 // Command output, not logging.
-                std::io::Write::write_all(&mut std::io::stdout(), schema.as_bytes())?;
+                std::io::Write::write_all(&mut std::io::stdout(), (schema + "\n").as_bytes())?;
             } else {
                 std::fs::write(&out, schema + "\n")?;
                 std::io::Write::write_all(

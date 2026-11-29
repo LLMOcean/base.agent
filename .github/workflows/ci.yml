@@ -46,6 +46,12 @@ jobs:
           else  # self-hosted runners may not have it
             docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:stable deploy/dev.sh scripts/*.sh
           fi
+      - name: assistant skills and config schema are up to date
+        run: |
+          scripts/sync-skills.sh --check
+          cargo run -q -p agent -- schema --out - > /tmp/agent.schema.json
+          diff -q config/agent.schema.json /tmp/agent.schema.json ||
+            { echo "config/agent.schema.json is stale: run cargo run -p agent -- schema"; exit 1; }
       - name: rename script still produces a working agent
         run: |
           work=$(mktemp -d)
