@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Turn a fresh fork of base-agent into your own agent. Run once, from the repo root.
 #
-#   scripts/new-agent.sh <agent-id> [--name "Display Name"] [--matrix-user @id:server] [--force]
+#   scripts/new-agent.sh <agent-id> [--name "Display Name"] [--matrix-user @id:server] [--llm]
+#                        [--force]
 #
 #   <agent-id>     lowercase letters, digits and dashes, e.g. weather-agent
 #   --name         display name (default: <agent-id> in title case)
 #   --matrix-user  the agent's Matrix user (default: @<agent-id>:localhost, the dev stack)
+#   --llm          start from the LLM agent template (agent_llm::LlmAgent: model, instructions,
+#                  tools in config; Rust tools in agent/src/lib.rs) instead of the echo agent
 #   --force        run even if the agent was already renamed
 #
 # Only fork-owned files are changed (see AGENTS.md "Repository zones"):
@@ -18,19 +21,20 @@ die() { echo "error: $*" >&2; exit 1; }
 [[ -f agent/Cargo.toml && -f config/agent.yaml && -d crates/agent-core ]] ||
   die "run from the repository root"
 
-id="" name="" matrix_user="" force=no
+id="" name="" matrix_user="" force=no llm=no
 while (($#)); do
   case "$1" in
     --name) name="${2:?--name needs a value}"; shift 2 ;;
     --matrix-user) matrix_user="${2:?--matrix-user needs a value}"; shift 2 ;;
     --force) force=yes; shift ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    --llm) llm=yes; shift ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [[ -z $id ]] || die "unexpected argument $1"; id="$1"; shift ;;
   esac
 done
 
-[[ -n $id ]] || { sed -n '2,14p' "$0"; exit 1; }
+[[ -n $id ]] || { sed -n '2,17p' "$0"; exit 1; }
 [[ $id =~ ^[a-z][a-z0-9-]{1,62}[a-z0-9]$ ]] ||
   die "agent id must be lowercase letters, digits and dashes (e.g. weather-agent)"
 if [[ -z $name ]]; then
@@ -60,6 +64,191 @@ esc() {
   printf '%s' "${s//|/\\|}"
 }
 
+# The LLM agent template: agent/ becomes an `agent_llm::LlmAgent` with an (empty) extension,
+# and the `agent:` section of config/agent.yaml its LLM settings.
+write_llm_template() {
+  rm -rf agent/src/handlers agent/tests
+  mkdir -p agent/tests
+  cat >agent/Cargo.toml <<'TOML'
+# FORK-OWNED: this crate is your agent. Rename it with scripts/new-agent.sh after forking.
+[package]
+name = "agent"
+description = "LLM agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent-core.workspace = true
+agent-llm.workspace = true
+agent-runtime.workspace = true
+anyhow.workspace = true
+schemars.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+agent-llm = { workspace = true, features = ["testing"] }
+channel-cli.workspace = true
+serde_json.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true
+TOML
+  cat >agent/src/main.rs <<'RS'
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    agent_runtime::run::<agent::MyAgent>().await
+}
+RS
+  cat >agent/src/lib.rs <<'RS'
+//! An LLM agent. Most behavior is config: the `agent:` section of `config/agent.yaml` sets the
+//! model, instructions, commands, skills, knowledge and MCP tools (see `agent_llm::LlmAgent`).
+//! Rust goes in [`Extension`]: typed tools, extra routes, workflow handlers using `agent_llm::Llm`.
+
+use agent_core::prelude::*;
+use agent_llm::{LlmAgentBuilder, LlmExtension};
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+/// The agent: the framework's LLM agent plus this crate's extension.
+pub type MyAgent = agent_llm::LlmAgent<Extension>;
+
+/// Extension settings: extra keys in the `agent:` section, next to `llm:`, `instructions:`, ...
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ExtensionConfig {}
+
+pub struct Extension;
+
+#[derive(Deserialize, JsonSchema)]
+struct WordCount {
+    /// The text to count words in.
+    text: String,
+}
+
+#[async_trait]
+impl LlmExtension for Extension {
+    type Config = ExtensionConfig;
+
+    async fn init(_config: &ExtensionConfig, agent: &mut LlmAgentBuilder) -> Result<Self> {
+        // An example tool; replace it with your own.
+        agent.tool(agent_llm::tool(
+            "word_count",
+            "Count the words in a text.",
+            |args: WordCount, _ctx| async move { args.text.split_whitespace().count().to_string() },
+        ));
+        Ok(Self)
+    }
+}
+RS
+  cat >agent/tests/agent.rs <<'RS'
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! The agent against a mock model API (never the real one in `cargo test`).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use agent::MyAgent;
+use agent_core::prelude::*;
+use agent_llm::LlmAgentConfig;
+use agent_llm::testing::{MockServer, anthropic};
+use agent_runtime::Settings;
+use channel_cli::MemoryChannel;
+use tokio_util::sync::CancellationToken;
+
+#[tokio::test]
+async fn answers_a_dm_using_the_word_count_tool() {
+    let mock = MockServer::anthropic(vec![
+        anthropic::response(
+            vec![anthropic::tool_use(
+                0,
+                "t1",
+                "word_count",
+                &["{\"text\": \"one two three\"}"],
+            )],
+            "tool_use",
+        ),
+        anthropic::answer(&["That's 3 words."]),
+    ])
+    .await;
+    let mut config = LlmAgentConfig::default();
+    config.llm.api_key = Some("test-key".into());
+    config.llm.base_url = Some(mock.base_url.clone());
+
+    let (channel, mut h) = MemoryChannel::new("mem");
+    let channels: Vec<Arc<dyn ChannelAdapter>> = vec![channel];
+    let identity = AgentIdentity {
+        id: "test".into(),
+        name: "Test".into(),
+        user_ids: vec![],
+    };
+    let stop = CancellationToken::new();
+    let token = stop.clone();
+    let task = tokio::spawn(async move {
+        agent_runtime::run_with::<MyAgent>(identity, config, channels, Settings::default(), token)
+            .await
+            .unwrap();
+    });
+
+    let sender = Sender {
+        id: "@alice:x".into(),
+        display_name: None,
+        is_bot: false,
+    };
+    let text = Content::text("How many words in 'one two three'?");
+    h.inject(Envelope::new("1", "mem", "dm", sender, text).direct(true))
+        .await;
+    let reply = tokio::time::timeout(Duration::from_secs(10), h.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.content.text, "That's 3 words.");
+    let result = &mock.requests()[1].body["messages"][2]["content"][0];
+    assert_eq!(result["content"], "3");
+
+    stop.cancel();
+    task.await.unwrap();
+}
+RS
+  cat >agent/README.md <<'MD'
+# LLM agent
+
+An LLM agent built on `agent_llm::LlmAgent`.
+
+- Settings: the `agent:` section of `config/agent.yaml` (model, instructions, commands, skills,
+  knowledge, MCP servers). API key: `ANTHROPIC_API_KEY` in `.env`.
+- Rust tools and handlers: `agent/src/lib.rs` (`Extension`).
+- Tests: `cargo test -p agent` (mock model API).
+MD
+  # Replace the `agent:` section (the last one in the file) with LLM settings.
+  awk '/^agent:/ { exit } { print }' config/agent.yaml >config/agent.yaml.tmp
+  cat >>config/agent.yaml.tmp <<'YAML'
+agent:
+  llm:
+    provider: anthropic            # or `openai` (OpenAI-compatible: OpenAI, Ollama, vLLM, ...)
+    model: claude-opus-5-5
+    effort: medium
+  instructions:
+    system: >-
+      You are {name}, an assistant in a team chat. Answer helpfully and concisely. Use your
+      tools when a question needs them; never invent tool results.
+  # commands:                      # !summarize → answered by the model ({args} = arguments)
+  #   summarize: "Summarize the recent conversation in 5 bullets. {args}"
+  # knowledge:                     # documents the model can search
+  #   path: knowledge
+  # mcp:
+  #   servers:
+  #     - name: tickets
+  #       url: https://mcp.example.org/mcp
+YAML
+  mv config/agent.yaml.tmp config/agent.yaml
+}
+
 # config/agent.yaml: identity and Matrix user/device name.
 sedi config/agent.yaml \
   -e "s|^  id: .*|  id: $(esc "$id")|" \
@@ -70,6 +259,12 @@ if grep -q '^    device_name:' config/agent.yaml; then
 else
   awk -v line="    device_name: $id" '{ print } /^    user: / { print line }' \
     config/agent.yaml >config/agent.yaml.tmp && mv config/agent.yaml.tmp config/agent.yaml
+fi
+
+if [[ $llm == yes ]]; then
+  [[ -d agent/src/handlers || $force == yes ]] ||
+    die "agent/ is no longer the echo template; use --force to replace it with the LLM template"
+  write_llm_template
 fi
 
 # Crate description, agent card and README title (the crate name stays `agent`).
@@ -87,7 +282,7 @@ Renamed the agent:
 
 Next steps:
   1. git remote add upstream <base-agent repository URL>   # if not done yet
-  2. Edit agent/src/ (your handlers), agent/README.md and config/agent.yaml
+  2. Edit agent/src/ (your handlers or tools), agent/README.md and config/agent.yaml
   3. cargo run -p agent                      # chat with it in the terminal
   4. ./deploy/dev.sh up && ./deploy/dev.sh agent   # try it on the local Matrix stack
   5. git commit -am "chore: rename agent to $id"

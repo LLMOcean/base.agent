@@ -56,8 +56,9 @@ breaking change to the public API (`agent_core::prelude`, the `Agent`/`Handler`/
    secret manager (locally: `.env`, loaded at startup without overriding set variables; keep
    `.env.example` in sync with new secrets). Never commit `.env`, crypto stores, or real
    `config/agent.yaml` secrets, and never print secret values (errors name positions only).
-5. **LLM is optional.** LLM and MCP code lives in its own crates (`agent-llm`, `agent-mcp`) that an
-   agent depends on only if it uses them. Core crates must compile and work without them.
+5. **LLM is optional.** LLM and MCP code lives in `agent-llm` (MCP behind its `mcp` feature;
+   `agent-mcp` re-exports it), which an agent depends on only if it uses it. Core crates must
+   compile and work without it.
    `agent-llm` sends conversation text to the model provider — that is its purpose — but never
    logs prompts, completions or tool inputs/outputs (metadata only: tokens, timings, tool names).
 6. **One process = one agent = one Matrix identity.** Do not add multi-agent hosting in one process.
@@ -115,10 +116,13 @@ All of fmt, clippy and tests must pass before a change is considered done.
   `r.task("<skill-id>", Handler)`; the handler reads `ctx.task` and its reply becomes the output.
 - **Use another agent (fork):** `ctx.find_peer("<skill>")`, then `ctx.request(&peer.user_id,
   skill, input, timeout)`. A `Failed` status is a normal result, not an error.
-- **LLM agent (fork):** depend on `agent-llm` (+ `agent-mcp` for MCP tools), embed `LlmConfig` /
-  `McpConfig` in your `Agent::Config`, build the provider with `config.llm.build_provider()`
-  (`llm.provider: anthropic | openai`), register `LlmHandler` as mention/command/task route. See
-  `examples/llm-agent`. Own tools: `agent_llm::tool(name, desc, |args: T, ctx| async {..})` with
+- **LLM agent (fork):** start with `scripts/new-agent.sh <id> --llm`: the agent is
+  `agent_llm::LlmAgent<Extension>`; behavior (model, instructions, commands, skills, knowledge,
+  MCP) is config in the `agent:` section, Rust goes in the `LlmExtension` (`agent/src/lib.rs`).
+  Lower level: embed `LlmConfig` in your config, `config.llm.build_provider()`
+  (`llm.provider: anthropic | openai`), register `LlmHandler` routes. See `examples/llm-agent`
+  and `docs/FORKING.md`. Knowledge = operator documents loaded at startup, never messages. Own
+  tools: `agent_llm::tool(name, desc, |args: T, ctx| async {..})` with
   `T: Deserialize + JsonSchema`. Workflow steps in handlers: `Llm::{ask, extract, classify}`.
   Code talks to providers only through the neutral `agent_llm::model` types. Claude via raw HTTP
   (no official Rust SDK): default model `claude-opus-5-5`, effort set explicitly, server-side

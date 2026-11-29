@@ -1,0 +1,366 @@
+//! [`LlmAgent`]: a complete LLM agent from config — model, instructions, commands, skills,
+//! knowledge and MCP tools — extensible in Rust through [`LlmExtension`].
+//!
+//! ```yaml
+//! agent:
+//!   llm: { provider: anthropic, model: claude-opus-5-5, effort: medium }
+//!   instructions: { file: prompts/support.md }     # or `system: "..."`
+//!   commands:                                      # !summarize → prompt; {args} = arguments
+//!     summarize: "Summarize the recent conversation in 5 bullets. {args}"
+//!   skills:                                        # tasks other agents can send
+//!     - id: answer
+//!       description: Answers product questions. Input: {"text": "..."}.
+//!   knowledge: { path: knowledge }
+//!   mcp: { servers: [{ name: tickets, url: https://mcp.internal/mcp }] }
+//! ```
+//!
+//! ```ignore
+//! // main.rs of a config-only agent:
+//! agent_runtime::run::<agent_llm::LlmAgent>().await
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use agent_core::prelude::*;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::knowledge::{Knowledge, KnowledgeConfig};
+use crate::{Llm, LlmConfig, LlmHandler, LlmProvider, Tool, ToolSet};
+
+/// System prompt addition when a knowledge base is configured.
+const KNOWLEDGE_HINT: &str = "A knowledge base of documents is available through the \
+    `search_knowledge` tool. Search it before answering questions it may cover, base answers \
+    on what it returns, and mention the source.";
+
+/// Config of an [`LlmAgent`] (the `agent:` section). `X` is the extension's own config; its
+/// fields sit next to these.
+#[derive(Deserialize)]
+#[serde(default, bound(deserialize = "X: DeserializeOwned + Default"))]
+pub struct LlmAgentConfig<X = NoExtensionConfig> {
+    pub llm: LlmConfig,
+    pub instructions: Instructions,
+    /// Answer DMs, mentions and `!ask` (default true).
+    pub chat: bool,
+    /// Commands answered by the model: name → prompt template (`{args}`).
+    pub commands: BTreeMap<String, String>,
+    /// Task skills answered by the model. Default: one `chat` skill.
+    pub skills: Vec<SkillConfig>,
+    pub knowledge: KnowledgeConfig,
+    #[cfg(feature = "mcp")]
+    pub mcp: crate::mcp::McpConfig,
+    /// Agent card overrides.
+    pub card: CardConfig,
+    #[serde(flatten)]
+    pub extension: X,
+}
+
+impl<X: Default> Default for LlmAgentConfig<X> {
+    fn default() -> Self {
+        Self {
+            llm: LlmConfig::default(),
+            instructions: Instructions::default(),
+            chat: true,
+            commands: BTreeMap::new(),
+            skills: Vec::new(),
+            knowledge: KnowledgeConfig::default(),
+            #[cfg(feature = "mcp")]
+            mcp: crate::mcp::McpConfig::default(),
+            card: CardConfig::default(),
+            extension: X::default(),
+        }
+    }
+}
+
+/// The system prompt: `file` wins over `system`; neither = `llm.system_prompt`. Placeholders:
+/// `{name}`, `{agent_id}` (stable values only, so the prompt stays cacheable).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Instructions {
+    pub system: Option<String>,
+    pub file: Option<PathBuf>,
+}
+
+/// A task skill answered by the model.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct SkillConfig {
+    pub id: String,
+    /// Display name (default: the id).
+    pub name: Option<String>,
+    pub description: String,
+    /// Prompt template: `{text}` = `input.text`, `{input}` = the whole input as JSON.
+    /// Default: the input text as is.
+    pub prompt: Option<String>,
+    pub examples: Vec<String>,
+}
+
+/// Agent card overrides.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct CardConfig {
+    pub name: Option<String>,
+    pub description: Option<String>,
+}
+
+/// Rust code added to an [`LlmAgent`]: tools, extra routes (e.g. workflow handlers using
+/// [`Llm`]), card changes. Its `Config` is deserialized from the same `agent:` section.
+#[async_trait]
+pub trait LlmExtension: Sized + Send + Sync + 'static {
+    type Config: DeserializeOwned + Default + Send + Sync;
+
+    /// Add tools or instructions; keep an [`Llm`] from the builder for your own handlers.
+    async fn init(config: &Self::Config, agent: &mut LlmAgentBuilder) -> Result<Self>;
+
+    /// Extra routes, registered after the config's (so they can override them). `chat` is the
+    /// agent's model handler, e.g. to reuse for another command.
+    fn routes(&self, _router: &mut Router, _chat: &LlmHandler) {}
+
+    fn card(&self, _card: &mut AgentCard) {}
+
+    fn outbound_guards(&self) -> Vec<Arc<dyn OutboundGuard>> {
+        Vec::new()
+    }
+}
+
+/// The default: no extension.
+pub struct NoExtension;
+
+/// Config of [`NoExtension`] (none).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct NoExtensionConfig {}
+
+#[async_trait]
+impl LlmExtension for NoExtension {
+    type Config = NoExtensionConfig;
+
+    async fn init(_: &NoExtensionConfig, _: &mut LlmAgentBuilder) -> Result<Self> {
+        Ok(Self)
+    }
+}
+
+/// What an extension can change while the agent starts.
+pub struct LlmAgentBuilder {
+    provider: Arc<dyn LlmProvider>,
+    tools: ToolSet,
+    instructions: String,
+    identity: AgentIdentity,
+}
+
+impl LlmAgentBuilder {
+    /// Offer a tool to the model.
+    pub fn tool(&mut self, tool: Arc<dyn Tool>) -> &mut Self {
+        self.tools.add(tool);
+        self
+    }
+
+    pub fn tools(&mut self, tools: impl IntoIterator<Item = Arc<dyn Tool>>) -> &mut Self {
+        self.tools.extend(tools);
+        self
+    }
+
+    /// Append a paragraph to the system prompt.
+    pub fn instructions(&mut self, text: &str) -> &mut Self {
+        self.instructions.push_str("\n\n");
+        self.instructions.push_str(text.trim());
+        self
+    }
+
+    /// A handle to the configured model, for your own handlers.
+    pub fn llm(&self) -> Llm {
+        Llm::new(Arc::clone(&self.provider))
+    }
+
+    pub fn provider(&self) -> Arc<dyn LlmProvider> {
+        Arc::clone(&self.provider)
+    }
+
+    pub fn identity(&self) -> &AgentIdentity {
+        &self.identity
+    }
+}
+
+/// A config-driven LLM agent. See the [module docs](self).
+pub struct LlmAgent<E: LlmExtension = NoExtension> {
+    chat_enabled: bool,
+    chat: LlmHandler,
+    commands: Vec<(String, LlmHandler)>,
+    skills: Vec<(SkillConfig, LlmHandler)>,
+    card: CardConfig,
+    identity: AgentIdentity,
+    tool_names: Vec<String>,
+    extension: E,
+    #[cfg(feature = "mcp")]
+    _mcp: crate::mcp::McpTools, // keeps MCP connections (and child processes) alive
+}
+
+fn config_err(what: &str, e: impl std::fmt::Display) -> Error {
+    Error::Config(format!("{what}: {e}"))
+}
+
+impl<E: LlmExtension> LlmAgent<E> {
+    /// The extension.
+    pub fn extension(&self) -> &E {
+        &self.extension
+    }
+
+    /// Build the agent with a given provider instead of `config.llm` (tests, evals, custom
+    /// providers). [`Agent::init`] calls this with `config.llm.build_provider()`.
+    pub async fn build(
+        config: LlmAgentConfig<E::Config>,
+        identity: AgentIdentity,
+        provider: Arc<dyn LlmProvider>,
+    ) -> Result<Self> {
+        let mut instructions = match (&config.instructions.file, &config.instructions.system) {
+            (Some(file), _) => std::fs::read_to_string(file)
+                .map_err(|e| config_err(&format!("instructions.file {}", file.display()), e))?,
+            (None, Some(system)) => system.clone(),
+            (None, None) => config.llm.system_prompt.clone(),
+        };
+
+        let mut tools = ToolSet::new();
+        if config.knowledge.path.is_some() {
+            let kb = Knowledge::load(&config.knowledge).map_err(|e| config_err("knowledge", e))?;
+            if kb.is_empty() {
+                tracing::warn!("knowledge base has no documents");
+            }
+            tools.add(Arc::new(kb).tool(config.knowledge.top_k));
+            instructions.push_str("\n\n");
+            instructions.push_str(KNOWLEDGE_HINT);
+        }
+        #[cfg(feature = "mcp")]
+        let mcp = {
+            let mcp = crate::mcp::McpTools::connect(&config.mcp)
+                .await
+                .map_err(|e| config_err("mcp", e))?;
+            tools.extend(mcp.tools());
+            mcp
+        };
+
+        let mut builder = LlmAgentBuilder {
+            provider,
+            tools,
+            instructions,
+            identity: identity.clone(),
+        };
+        let extension = E::init(&config.extension, &mut builder).await?;
+        let LlmAgentBuilder {
+            provider,
+            tools,
+            instructions,
+            ..
+        } = builder;
+
+        let mut names: Vec<String> = tools.names().into_iter().map(str::to_owned).collect();
+        names.sort();
+        let chat = LlmHandler::new(provider, tools, &config.llm).with_system_prompt(instructions);
+        let commands = config
+            .commands
+            .iter()
+            .map(|(name, prompt)| (name.clone(), chat.clone().with_template(prompt.clone())))
+            .collect();
+        let mut skills: Vec<(SkillConfig, LlmHandler)> = config
+            .skills
+            .iter()
+            .map(|s| {
+                let handler = match &s.prompt {
+                    Some(p) => chat.clone().with_template(p.clone()),
+                    None => chat.clone(),
+                };
+                (s.clone(), handler)
+            })
+            .collect();
+        if skills.is_empty() && config.chat {
+            skills.push((
+                SkillConfig {
+                    id: "chat".into(),
+                    name: Some("Chat".into()),
+                    description: "Answers a question. As a task: {\"text\": \"...\"}.".into(),
+                    ..SkillConfig::default()
+                },
+                chat.clone(),
+            ));
+        }
+        Ok(Self {
+            chat_enabled: config.chat,
+            chat,
+            commands,
+            skills,
+            card: config.card,
+            identity,
+            tool_names: names,
+            extension,
+            #[cfg(feature = "mcp")]
+            _mcp: mcp,
+        })
+    }
+}
+
+#[async_trait]
+impl<E: LlmExtension> Agent for LlmAgent<E> {
+    type Config = LlmAgentConfig<E::Config>;
+
+    async fn init(config: Self::Config, ctx: &InitContext) -> Result<Self> {
+        let provider = config
+            .llm
+            .build_provider()
+            .map_err(|e| config_err("llm", e))?;
+        Self::build(config, ctx.identity.clone(), provider).await
+    }
+
+    fn card(&self) -> AgentCard {
+        let description = self.card.description.clone().unwrap_or_else(|| {
+            let mut d = "Answers questions with an LLM.".to_owned();
+            if !self.tool_names.is_empty() {
+                d.push_str(&format!(" Tools: {}.", self.tool_names.join(", ")));
+            }
+            d
+        });
+        let mut card = AgentCard {
+            name: self
+                .card
+                .name
+                .clone()
+                .unwrap_or_else(|| self.identity.name.clone()),
+            description,
+            version: env!("CARGO_PKG_VERSION").into(),
+            skills: self
+                .skills
+                .iter()
+                .map(|(s, _)| {
+                    let mut skill = Skill::new(
+                        s.id.clone(),
+                        s.name.clone().unwrap_or_else(|| s.id.clone()),
+                        s.description.clone(),
+                    );
+                    for e in &s.examples {
+                        skill = skill.example(e.clone());
+                    }
+                    skill
+                })
+                .collect(),
+        };
+        self.extension.card(&mut card);
+        card
+    }
+
+    fn routes(&self, r: &mut Router) {
+        if self.chat_enabled {
+            r.command("ask", self.chat.clone())
+                .mention(self.chat.clone());
+        }
+        for (name, handler) in &self.commands {
+            r.command(name, handler.clone());
+        }
+        for (skill, handler) in &self.skills {
+            r.task(&skill.id, handler.clone());
+        }
+        self.extension.routes(r, &self.chat);
+    }
+
+    fn outbound_guards(&self) -> Vec<Arc<dyn OutboundGuard>> {
+        self.extension.outbound_guards()
+    }
+}

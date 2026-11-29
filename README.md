@@ -110,9 +110,9 @@ then runs the agent on all channels.
 | `crates/channel-matrix` | upstream | Matrix adapter (E2EE, crypto-only store) |
 | `crates/channel-nats` | upstream | NATS adapter (inboxes, JetStream, KV registry) |
 | `crates/channel-mattermost` | upstream | Mattermost adapter (REST v4 + WebSocket) |
-| `crates/agent-llm` | upstream | Optional: Claude client, tool loop, streaming `LlmHandler` |
-| `crates/agent-mcp` | upstream | Optional: MCP servers' tools as LLM tools |
-| `examples/llm-agent` | upstream | Example LLM agent + `mcp-demo-server` |
+| `crates/agent-llm` | upstream | Optional: Claude + OpenAI-compatible providers, tools, `LlmAgent` (config-driven), knowledge, MCP |
+| `crates/agent-mcp` | upstream | Re-export of `agent_llm::mcp` (kept for existing imports) |
+| `examples/llm-agent` | upstream | Config-only LLM agent + `mcp-demo-server` |
 | `deploy/` | upstream | Dockerfile; dev stack: Synapse, Element, Jaeger, `dev.sh` |
 | `agent/` | **fork** | Your agent |
 | `config/agent.yaml` | **fork** | Your agent's config |

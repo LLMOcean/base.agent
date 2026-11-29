@@ -35,6 +35,8 @@ cargo run -p agent                 # chat in the terminal: hello, !help
 git commit -am "chore: rename agent to weather-agent"
 ```
 
+For an LLM agent add `--llm` (see [LLM agents](#llm-agents)).
+
 `new-agent.sh` sets the agent ID, display name, Matrix user and device name in
 `config/agent.yaml`, the card name and the README title. The crate keeps the name `agent`:
 the Dockerfile, `dev.sh` and CI build `-p agent`, and renaming it would mean editing upstream
@@ -119,31 +121,59 @@ An approval request is posted to the conversation; an approver reacts ✅ (or �
 `!approve <id>` / `!deny <id>`. The requester can't approve their own request (unless
 `allow_self: true`). `!whoami` in the echo agent shows your ID and roles.
 
-### Using Claude (and MCP tools)
+### LLM agents
 
-```toml
-# agent/Cargo.toml
-agent-llm.workspace = true
-agent-mcp.workspace = true      # only for MCP tools
+Start from the LLM template: `scripts/new-agent.sh weather-agent --llm`. The agent is then the
+framework's `agent_llm::LlmAgent` plus your `Extension` in `agent/src/lib.rs`, and most of its
+behavior is config:
+
+```yaml
+# config/agent.yaml
+agent:
+  llm:
+    provider: anthropic           # or openai: OpenAI, Ollama, vLLM, LM Studio, OpenRouter, ...
+    model: claude-opus-5-5
+    effort: medium
+  instructions:
+    system: "You are {name}, ..."   # or `file: path/to/prompt.md`
+  commands:                         # !summarize → answered by the model; {args} = arguments
+    summarize: "Summarize the recent conversation in 5 bullets. {args}"
+  skills:                           # tasks other agents can send (default: one `chat` skill)
+    - id: answer
+      description: 'Answers product questions. Input: {"text": "..."}.'
+      prompt: "Answer from the knowledge base: {text}"
+  knowledge:                        # documents searchable by the model (BM25, in memory)
+    path: knowledge
+  mcp:
+    servers:
+      - name: tickets
+        url: https://mcp.example.org/mcp
+  # your extension's own keys go here too
 ```
+
+Rust in the extension: typed tools, extra instructions, routes, and workflow handlers that use
+`agent_llm::Llm` (`ask`, typed `extract::<T>`, `classify` for routing):
 
 ```rust
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
-pub struct MyConfig { pub llm: agent_llm::LlmConfig, pub mcp: agent_mcp::McpConfig }
+#[derive(Deserialize, JsonSchema)]
+struct Lookup {
+    /// The order number.
+    order_id: String,
+}
 
-// in init():
-let provider = Arc::new(agent_llm::AnthropicClient::new(&cfg.llm)?);
-let mcp = agent_mcp::McpTools::connect(&cfg.mcp).await?;   // keep `mcp` alive in your agent
-let mut tools = agent_llm::ToolSet::new();
-tools.extend(mcp.tools());                                  // + your own `impl Tool`s
-let llm = agent_llm::LlmHandler::new(provider, tools, &cfg.llm);
-
-// in routes():
-r.mention(llm.clone()).command("ask", llm.clone()).task("chat", llm);
+async fn init(cfg: &ExtensionConfig, agent: &mut LlmAgentBuilder) -> Result<Self> {
+    agent.tool(agent_llm::tool("lookup_order", "Look up an order's status.",
+        |args: Lookup, ctx| async move { orders::status(&args.order_id, &ctx.sender.id).await }));
+    let llm = agent.llm();          // keep it for your own handlers
+    Ok(Self { llm })
+}
 ```
 
-Replies stream by editing one message. The API key comes from `ANTHROPIC_API_KEY`. Full example:
+Tools get a `ToolContext`: the sender, their roles, the conversation and a `PeerClient` for
+other agents. Replies stream by editing one message. The API key comes from `ANTHROPIC_API_KEY`
+(or `OPENAI_API_KEY`; optional for local servers). Test against `agent_llm::testing` (mock model
+APIs) — the template's `agent/tests/agent.rs` shows how. Lower-level building blocks
+(`LlmHandler`, `run_chat`, `ToolSet`) work in any agent too. Full example:
 [`examples/llm-agent`](../examples/llm-agent).
 
 ## 4. Keeping up with upstream

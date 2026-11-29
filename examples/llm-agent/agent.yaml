@@ -43,6 +43,11 @@ agent:
     system_prompt: >-
       You are {name}, a helpful assistant in a team chat. Answer concisely. Use the tools
       when a question needs live data (e.g. order status); never invent tool results.
+  # commands:                 # !summarize → answered by the model ({args} = arguments)
+  #   summarize: "Summarize the recent conversation in 5 bullets. {args}"
+  # knowledge:                # documents the model can search (search_knowledge tool)
+  #   path: docs
+  #   include: ["**/*.md"]
   mcp:
     servers:
       - name: demo

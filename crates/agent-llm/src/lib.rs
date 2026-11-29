@@ -12,16 +12,22 @@
 //!   chats (streaming the reply by editing one message) and tasks.
 //! - [`Llm`]: one-shot calls for workflows in ordinary handlers: `ask`, typed `extract`,
 //!   `classify`.
+//! - [`LlmAgent`]: a whole agent from config (instructions, commands, skills, [`knowledge`],
+//!   MCP tools), extended in Rust with an [`LlmExtension`].
 //! - `testing` feature: [`testing::MockProvider`] and HTTP mocks of both APIs.
 //!
 //! Message content flows to the model provider by design; it is never logged or stored here.
 
+mod agent;
 mod anthropic;
 mod chat;
 mod config;
 mod handler;
 mod http;
+pub mod knowledge;
 mod llm;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod model;
 mod openai;
 pub mod schema;
@@ -30,6 +36,10 @@ mod sse;
 pub mod testing;
 mod tools;
 
+pub use agent::{
+    CardConfig, Instructions, LlmAgent, LlmAgentBuilder, LlmAgentConfig, LlmExtension, NoExtension,
+    NoExtensionConfig, SkillConfig,
+};
 pub use anthropic::AnthropicClient;
 pub use chat::{ChatOutcome, ChatSink, ChatStop, NullSink, REFUSAL_TEXT, run_chat};
 pub use config::{LlmConfig, OpenAiOptions, ProviderKind};

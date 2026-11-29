@@ -97,6 +97,7 @@ async fn llm_reply_streams_into_matrix_via_edits() {
                 ..McpServerConfig::default()
             }],
         },
+        ..LlmAgentConfig::default()
     };
     let channels: Vec<Arc<dyn ChannelAdapter>> = vec![Arc::new(matrix)];
     let identity = AgentIdentity {

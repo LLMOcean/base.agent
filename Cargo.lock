@@ -89,6 +89,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "reqwest",
+ "rmcp",
  "schemars",
  "serde",
  "serde_json",
@@ -102,13 +103,6 @@ name = "agent-mcp"
 version = "1.0.1"
 dependencies = [
  "agent-llm",
- "async-trait",
- "rmcp",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
 ]
 
 [[package]]

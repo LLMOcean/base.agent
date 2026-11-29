@@ -10,6 +10,10 @@ the end).
 - Task skill `chat` (input `{"text": "..."}`) → other agents can ask it questions.
 - Tools: every tool of the configured MCP servers, as `<server>__<tool>`.
 
+There is no agent code: `src/main.rs` runs the framework's `agent_llm::LlmAgent`, and
+everything else is `agent.yaml`. Instructions, `commands`, `skills`, `knowledge` and `card`
+keys are described in [`docs/FORKING.md`](../../docs/FORKING.md#llm-agents).
+
 ## Run it
 
 ```bash

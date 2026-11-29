@@ -37,6 +37,7 @@ async fn claude_answers_with_the_mcp_tool() {
                 ..McpServerConfig::default()
             }],
         },
+        ..LlmAgentConfig::default()
     };
     let (channel, mut h) = MemoryChannel::new("mem"); // no edits: one final reply
     let channels: Vec<Arc<dyn ChannelAdapter>> = vec![channel];

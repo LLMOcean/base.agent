@@ -19,6 +19,7 @@ pub struct LlmHandler {
     provider: Arc<dyn LlmProvider>,
     tools: ToolSet,
     system_prompt: String,
+    template: Option<String>,
     max_tool_rounds: u32,
     edit_interval: Duration,
 }
@@ -29,13 +30,47 @@ impl LlmHandler {
             provider,
             tools,
             system_prompt: config.system_prompt.clone(),
+            template: None,
             max_tool_rounds: config.max_tool_rounds,
             edit_interval: Duration::from_millis(config.stream_edit_interval_ms),
         }
     }
 
+    /// Use `prompt` as the system prompt (`{name}`, `{agent_id}` are filled in).
+    #[must_use]
+    pub fn with_system_prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.system_prompt = prompt.into();
+        self
+    }
+
+    /// Turn the input into a prompt: `{args}` (command arguments), `{text}` (message or task
+    /// text) and `{input}` (a task's JSON input) are replaced. Commands keep the chat history,
+    /// so e.g. `Summarize the recent conversation.` works.
+    #[must_use]
+    pub fn with_template(mut self, template: impl Into<String>) -> Self {
+        self.template = Some(template.into());
+        self
+    }
+
+    /// The tools this handler offers.
+    pub fn tools(&self) -> &ToolSet {
+        &self.tools
+    }
+
     fn system(&self, ctx: &TurnContext) -> String {
-        self.system_prompt.replace("{name}", &ctx.agent().name)
+        self.system_prompt
+            .replace("{name}", &ctx.agent().name)
+            .replace("{agent_id}", &ctx.agent().id)
+    }
+
+    fn render(&self, text: &str, task_input: Option<&serde_json::Value>) -> String {
+        match &self.template {
+            None => text.to_owned(),
+            Some(t) => t.replace("{args}", text).replace("{text}", text).replace(
+                "{input}",
+                &task_input.map(ToString::to_string).unwrap_or_default(),
+            ),
+        }
     }
 }
 
@@ -45,11 +80,14 @@ impl Handler for LlmHandler {
         let ctx: &TurnContext = ctx;
         let (input, is_task) = match (&ctx.task, &ctx.command) {
             (Some(task), _) => (
-                task.input["text"].as_str().unwrap_or_default().to_owned(),
+                self.render(
+                    task.input["text"].as_str().unwrap_or_default(),
+                    Some(&task.input),
+                ),
                 true,
             ),
-            (None, Some(cmd)) => (cmd.args.clone(), false),
-            (None, None) => (msg.content.text.clone(), false),
+            (None, Some(cmd)) => (self.render(&cmd.args, None), false),
+            (None, None) => (self.render(&msg.content.text, None), false),
         };
         if input.trim().is_empty() {
             return Ok(Reply::text("What would you like to know?"));

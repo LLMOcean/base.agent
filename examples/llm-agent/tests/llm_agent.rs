@@ -40,6 +40,7 @@ fn config(mock: &MockServer) -> LlmAgentConfig {
             ..LlmConfig::default()
         },
         mcp: demo_server(),
+        ..LlmAgentConfig::default()
     }
 }
 
@@ -51,6 +52,13 @@ struct Harness {
 }
 
 fn start_agent(cfg: LlmAgentConfig, edits: bool) -> Harness {
+    start::<LlmAgent>(cfg, edits)
+}
+
+fn start<A: Agent>(cfg: A::Config, edits: bool) -> Harness
+where
+    A::Config: 'static,
+{
     let mut caps = Capabilities::plain();
     caps.edits = edits;
     caps.markdown = true;
@@ -64,7 +72,7 @@ fn start_agent(cfg: LlmAgentConfig, edits: bool) -> Harness {
     let stop = CancellationToken::new();
     let token = stop.clone();
     let task = tokio::spawn(async move {
-        agent_runtime::run_with::<LlmAgent>(identity, cfg, channels, Settings::default(), token)
+        agent_runtime::run_with::<A>(identity, cfg, channels, Settings::default(), token)
             .await
             .unwrap();
     });
@@ -478,5 +486,211 @@ async fn openai_compatible_provider_streams_and_runs_the_mcp_tool() {
         m1[3]["content"].as_str().unwrap().contains("shipped"),
         "real MCP result"
     );
+    t.stop().await;
+}
+
+fn task_envelope(skill: &str, input: Value) -> Envelope {
+    let task = AgentMessage::Task(TaskRequest {
+        task_id: format!("task-{skill}"),
+        skill: skill.into(),
+        input,
+    });
+    let peer = Sender {
+        id: "@peer:x".into(),
+        display_name: None,
+        is_bot: true,
+    };
+    Envelope::new("t", "mem", "dm-peer", peer, task.to_content()).direct(true)
+}
+
+#[tokio::test]
+async fn config_defines_instructions_commands_skills_knowledge_and_card() {
+    let kb = std::env::temp_dir().join(format!("llm-agent-kb-{}", std::process::id()));
+    std::fs::create_dir_all(&kb).unwrap();
+    std::fs::write(
+        kb.join("faq.md"),
+        "# Returns\n\nReturns are free within 30 days.",
+    )
+    .unwrap();
+
+    let mock = MockServer::anthropic(vec![
+        answer(&["Summary."]),
+        response(
+            vec![tool_use(
+                0,
+                "toolu_kb",
+                "search_knowledge",
+                &["{\"query\": \"returns\"}"],
+            )],
+            "tool_use",
+        ),
+        answer(&["Free within 30 days."]),
+        answer(&["Hallo"]),
+    ])
+    .await;
+    let mut cfg = config(&mock);
+    cfg.instructions.system = Some("You are {name} ({agent_id}). Be brief.".into());
+    cfg.commands.insert(
+        "summarize".into(),
+        "Summarize the conversation. Focus: {args}".into(),
+    );
+    cfg.skills = vec![agent_llm::SkillConfig {
+        id: "translate".into(),
+        description: "Translates text to German.".into(),
+        prompt: Some("Translate to German: {text}".into()),
+        ..Default::default()
+    }];
+    cfg.knowledge.path = Some(kb.clone());
+    cfg.card.description = Some("Support helper.".into());
+    let mut t = start_agent(cfg, false);
+
+    t.h.inject(dm("m1", "!summarize the week")).await;
+    assert_eq!(t.next().await.content.text, "Summary.");
+    t.h.inject(dm("m2", "How do returns work?")).await;
+    assert_eq!(t.next().await.content.text, "Free within 30 days.");
+    t.h.inject(task_envelope("translate", json!({"text": "hello"})))
+        .await;
+    let out = t.next().await;
+    let Some(AgentMessage::TaskStatus(status)) = AgentMessage::from_content(&out.content) else {
+        panic!("expected a task status")
+    };
+    assert_eq!(status.text(), Some("Hallo"));
+    std::fs::remove_dir_all(&kb).unwrap();
+
+    let reqs = mock.requests();
+    let b0 = &reqs[0].body;
+    let system = b0["system"][0]["text"].as_str().unwrap();
+    assert!(
+        system.starts_with("You are Helper (llm-agent). Be brief."),
+        "{system}"
+    );
+    assert!(system.contains("search_knowledge"), "knowledge hint added");
+    assert_eq!(
+        b0["messages"],
+        json!([{"role": "user", "content": "Summarize the conversation. Focus: the week"}])
+    );
+    let tools: Vec<&str> = b0["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tools,
+        ["demo__lookup_order", "demo__roll_dice", "search_knowledge"]
+    );
+    let kb_result = &reqs[2].body["messages"].as_array().unwrap().last().unwrap()["content"][0];
+    assert_eq!(
+        kb_result["content"],
+        "[source: faq.md § Returns]\nReturns are free within 30 days."
+    );
+    assert_eq!(
+        reqs[3].body["messages"],
+        json!([{"role": "user", "content": "Translate to German: hello"}])
+    );
+
+    let card = t.channel.published_card().expect("card published");
+    assert_eq!(card["description"], "Support helper.");
+    let skills: Vec<&str> = card["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        skills,
+        ["translate"],
+        "configured skills replace the default chat skill"
+    );
+    t.stop().await;
+}
+
+mod extension {
+    use super::*;
+    use agent_llm::{LlmAgentBuilder, LlmExtension, LlmHandler};
+    use serde::Deserialize;
+
+    #[derive(Default, Deserialize)]
+    pub struct GreeterConfig {
+        #[serde(default)]
+        pub greeting: String,
+    }
+
+    pub struct Greeter {
+        greeting: String,
+    }
+
+    #[derive(Deserialize, schemars::JsonSchema)]
+    struct Shout {
+        text: String,
+    }
+
+    struct Hello(String);
+
+    #[async_trait]
+    impl Handler for Hello {
+        async fn handle(&self, _ctx: &mut TurnContext, _msg: &Envelope) -> Result<Reply> {
+            Ok(Reply::text(self.0.clone()))
+        }
+    }
+
+    #[async_trait]
+    impl LlmExtension for Greeter {
+        type Config = GreeterConfig;
+
+        async fn init(cfg: &GreeterConfig, agent: &mut LlmAgentBuilder) -> Result<Self> {
+            agent
+                .tool(agent_llm::tool(
+                    "shout",
+                    "Uppercase text.",
+                    |a: Shout, _ctx| async move { a.text.to_uppercase() },
+                ))
+                .instructions("Use the shout tool when asked to shout.");
+            Ok(Self {
+                greeting: cfg.greeting.clone(),
+            })
+        }
+
+        fn routes(&self, r: &mut Router, _chat: &LlmHandler) {
+            r.command("hello", Hello(self.greeting.clone()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn extension_adds_tools_instructions_config_and_routes() {
+    let mock = MockServer::anthropic(vec![
+        response(
+            vec![tool_use(0, "toolu_s", "shout", &["{\"text\": \"hey\"}"])],
+            "tool_use",
+        ),
+        answer(&["HEY"]),
+    ])
+    .await;
+    // The extension's config sits next to the framework's keys in the `agent:` section.
+    let cfg: LlmAgentConfig<extension::GreeterConfig> = serde_json::from_value(json!({
+        "greeting": "Hi there!",
+        "llm": {"api_key": "test-key", "base_url": mock.base_url, "stream_edit_interval_ms": 0},
+    }))
+    .unwrap();
+    let mut t = start::<LlmAgent<extension::Greeter>>(cfg, false);
+
+    t.h.inject(dm("m1", "!hello")).await;
+    assert_eq!(t.next().await.content.text, "Hi there!");
+    assert!(mock.requests().is_empty(), "a Rust route, not the model");
+
+    t.h.inject(dm("m2", "shout hey")).await;
+    assert_eq!(t.next().await.content.text, "HEY");
+    let reqs = mock.requests();
+    assert!(
+        reqs[0].body["system"][0]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("Use the shout tool when asked to shout.")
+    );
+    assert_eq!(reqs[0].body["tools"][0]["name"], "shout");
+    let result = &reqs[1].body["messages"].as_array().unwrap().last().unwrap()["content"][0];
+    assert_eq!(result["content"], "HEY");
+    assert_eq!(result["is_error"], false);
     t.stop().await;
 }

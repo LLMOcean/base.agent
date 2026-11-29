@@ -23,6 +23,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
   otherwise), per-handle model/effort overrides.
 - `agent-llm` feature `testing`: in-process `MockProvider`/`MockReply` and HTTP mocks of both
   APIs (`MockServer::{anthropic, openai}` with `testing::{anthropic, openai}` builders).
+- `LlmAgent<E: LlmExtension = NoExtension>` (`agent-llm`): a whole LLM agent from config —
+  `llm`, `instructions` (inline or file; `{name}`, `{agent_id}`), `chat`, `commands` (prompt
+  templates with `{args}`), `skills` (task routes, optional `prompt` with `{text}`/`{input}`),
+  `knowledge`, `mcp`, `card` — extended in Rust via `LlmExtension` (tools, instructions,
+  routes, card, guards; its config keys sit next to these). `LlmAgent::build` takes any
+  provider (tests, evals).
+- Knowledge base (`agent_llm::knowledge`): Markdown/text files loaded at startup, chunked by
+  heading, ranked with built-in BM25, offered as the `search_knowledge` tool.
+- `LlmHandler::{with_system_prompt, with_template, tools}`.
+- `scripts/new-agent.sh --llm`: start a fork from the LLM agent template (CI checks it builds,
+  lints and passes its test).
 - `agent-core`: `PeerClient` (`TurnContext::peer_client`), a cloneable handle for peer
   discovery and tasks.
 - `agent-runtime`: `testing::start_ready` starts an agent and waits for `/readyz`; the Matrix
@@ -36,6 +47,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
   `ModelRequest`; `ChatOutcome` adds `usage`, `model` and `tool_calls`.
 - `Tool::call(&self, input, ctx: &ToolContext)`; `ToolSet::definitions()` → `specs()`.
 - `build_messages` returns `Vec<Message>`.
+- The MCP client moved to `agent_llm::mcp` (feature `mcp`, default on); `agent-mcp` re-exports
+  it, so existing imports keep working.
+- `examples/llm-agent` is config-only: `llm_agent::{LlmAgent, LlmAgentConfig}` are the framework
+  types (struct literals of `LlmAgentConfig` need `..Default::default()`).
 - serde_json and schemars use `preserve_order` (JSON objects keep insertion order; struct field
   order is the generation order for structured output).
 

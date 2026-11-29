@@ -40,6 +40,7 @@ async fn openai_compatible_model_answers_with_the_mcp_tool() {
                 ..McpServerConfig::default()
             }],
         },
+        ..LlmAgentConfig::default()
     };
     let (channel, mut h) = MemoryChannel::new("mem");
     let channels: Vec<Arc<dyn ChannelAdapter>> = vec![channel];

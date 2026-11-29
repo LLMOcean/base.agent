@@ -8,14 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-agent-llm.workspace = true
-async-trait.workspace = true
-rmcp = { workspace = true, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
-tokio = { workspace = true, features = ["process"] }
-tracing.workspace = true
+agent-llm = { workspace = true, features = ["mcp"] }
 
 [lints]
 workspace = true
