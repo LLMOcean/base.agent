@@ -67,6 +67,8 @@ pub struct LlmAgentConfig<X = NoExtensionConfig> {
     pub web: WebConfig,
     /// REST endpoints as typed tools (see [`crate::http_tools`]).
     pub http_tools: Vec<crate::http_tools::HttpToolConfig>,
+    /// Files and images sent with messages (see [`crate::files`]).
+    pub files: crate::files::FilesConfig,
     /// Discovered agents' skills as tools (see [`crate::multi`]).
     pub peers: PeerToolsConfig,
     /// Sub-agents offered as `delegate_<name>` tools.
@@ -92,6 +94,7 @@ impl<X: Default> Default for LlmAgentConfig<X> {
             limits: Limits::default(),
             web: WebConfig::default(),
             http_tools: Vec::new(),
+            files: crate::files::FilesConfig::default(),
             peers: PeerToolsConfig::default(),
             subagents: Vec::new(),
             card: CardConfig::default(),
@@ -341,6 +344,7 @@ impl<E: LlmExtension> LlmAgent<E> {
             .with_limits(config.limits)
             .with_peer_tools(config.peers)
             .with_subagents(config.subagents)
+            .with_files(config.files)
             .with_recorder(recorder);
         let commands = config
             .commands

@@ -75,6 +75,34 @@ pub struct Content {
     pub markdown: Option<String>,
     /// Optional structured payload for agent-to-agent messages.
     pub payload: Option<serde_json::Value>,
+    /// Files and images sent with the message (inbound). Only references: the bytes are
+    /// fetched on demand with [`ChannelAdapter::fetch_attachment`](crate::ChannelAdapter) and
+    /// never stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+}
+
+/// What an attachment is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentKind {
+    Image,
+    File,
+}
+
+/// A file or image sent with a message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub kind: AttachmentKind,
+    /// File name (or the platform's description of it).
+    pub name: String,
+    /// MIME type, if the platform says.
+    pub mime: Option<String>,
+    /// Size in bytes, if the platform says.
+    pub size: Option<u64>,
+    /// Channel-specific reference for fetching it (e.g. a Matrix media source). Opaque to
+    /// handlers; never logged.
+    pub source: serde_json::Value,
 }
 
 impl Content {
@@ -99,6 +127,13 @@ impl Content {
     #[must_use]
     pub fn with_payload(mut self, payload: serde_json::Value) -> Self {
         self.payload = Some(payload);
+        self
+    }
+
+    /// Add an attachment.
+    #[must_use]
+    pub fn with_attachment(mut self, attachment: Attachment) -> Self {
+        self.attachments.push(attachment);
         self
     }
 }

@@ -34,17 +34,17 @@ pub use access::{AccessConfig, AccessPolicy, ApprovalRule};
 pub use approval::{ApprovalClient, ApprovalDecision, ApprovalHandle, ApprovalWait};
 pub use guard::{GuardDecision, OutboundGuard};
 pub use types::{
-    AgentIdentity, ChannelId, Content, ConversationId, Envelope, HistoryEntry, MessageId,
-    MessageKind, Outgoing, Reaction, Reply, Sender, ThreadId,
+    AgentIdentity, Attachment, AttachmentKind, ChannelId, Content, ConversationId, Envelope,
+    HistoryEntry, MessageId, MessageKind, Outgoing, Reaction, Reply, Sender, ThreadId,
 };
 
 /// Everything an agent implementation usually needs.
 pub mod prelude {
     pub use crate::{
-        Agent, AgentCard, AgentIdentity, Capabilities, ChannelAdapter, ChannelId, Command, Content,
-        ConversationId, Envelope, Error, Handler, HistoryEntry, Ignore, InitContext, MessageId,
-        MessageKind, Middleware, MiddlewareStack, Next, Outgoing, Reply, Result, Router, Sender,
-        Skill, ThreadId, TurnContext,
+        Agent, AgentCard, AgentIdentity, Attachment, AttachmentKind, Capabilities, ChannelAdapter,
+        ChannelId, Command, Content, ConversationId, Envelope, Error, Handler, HistoryEntry,
+        Ignore, InitContext, MessageId, MessageKind, Middleware, MiddlewareStack, Next, Outgoing,
+        Reply, Result, Router, Sender, Skill, ThreadId, TurnContext,
     };
     pub use crate::{AgentMessage, PeerAgent, PeerClient, TaskRequest, TaskState, TaskStatus};
     pub use crate::{ApprovalDecision, ApprovalHandle, ApprovalRule, GuardDecision, OutboundGuard};

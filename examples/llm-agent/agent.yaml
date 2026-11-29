@@ -52,6 +52,15 @@ agent:
   #   roles: { "demo__roll_*": [admin] }
   #   approval: { "demo__lookup_order": { approvers: [admin] } }
   # limits: { max_tool_calls: 25, daily_tokens_per_user: 200000 }
+  # web:                       # web_fetch / web_search tools
+  #   fetch: { enabled: true }
+  #   search: { backend: claude }
+  # http_tools:                # REST endpoints as typed tools
+  #   - name: get_order
+  #     description: Look up an order.
+  #     url: "https://shop.internal/api/orders/{order_id}"
+  #     headers: { Authorization: "Bearer ${env:SHOP_TOKEN}" }
+  # files: { enabled: true }   # images/PDFs sent in chat go to the model (default on)
   # peers: { enabled: true }   # other agents' skills (from #agents:localhost) become tools
   # subagents:                 # delegate_<name> tools
   #   - name: researcher

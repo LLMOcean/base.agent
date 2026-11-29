@@ -107,6 +107,7 @@ fn wire_messages(m: &Message, out: &mut Vec<Value>) {
     match m.role {
         Role::User => {
             let mut text = String::new();
+            let mut images = Vec::new();
             for p in &m.parts {
                 match p {
                     Part::ToolResult {
@@ -122,11 +123,26 @@ fn wire_messages(m: &Message, out: &mut Vec<Value>) {
                         out.push(json!({ "role": "tool", "tool_call_id": id, "content": content }));
                     }
                     Part::Text(t) => text.push_str(t),
+                    Part::Image { media_type, data } => images.push(json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:{media_type};base64,{data}") },
+                    })),
+                    Part::Document { name, .. } => {
+                        text.push_str(&format!(
+                            "\n[document {name}: not supported by this provider]"
+                        ));
+                    }
                     _ => {}
                 }
             }
-            if !text.is_empty() {
-                out.push(json!({ "role": "user", "content": text }));
+            if images.is_empty() {
+                if !text.is_empty() {
+                    out.push(json!({ "role": "user", "content": text }));
+                }
+            } else {
+                let mut content = vec![json!({ "type": "text", "text": text })];
+                content.extend(images);
+                out.push(json!({ "role": "user", "content": content }));
             }
         }
         Role::Assistant => {

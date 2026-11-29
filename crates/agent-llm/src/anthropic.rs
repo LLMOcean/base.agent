@@ -199,6 +199,19 @@ fn wire_message(m: &Message) -> Value {
                 "content": content,
                 "is_error": is_error,
             })),
+            Part::Image { media_type, data } => Some(json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": media_type, "data": data },
+            })),
+            Part::Document {
+                media_type,
+                data,
+                name,
+            } => Some(json!({
+                "type": "document",
+                "source": { "type": "base64", "media_type": media_type, "data": data },
+                "title": name,
+            })),
             Part::Opaque { provider, block } if provider == ANTHROPIC => Some(block.clone()),
             Part::Opaque { .. } => None,
         })

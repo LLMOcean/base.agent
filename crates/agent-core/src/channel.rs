@@ -86,6 +86,19 @@ pub trait ChannelAdapter: Send + Sync {
         ))
     }
 
+    /// Download an attachment of an inbound message (in memory; never stored), refusing more
+    /// than `max_bytes`. Default: unsupported.
+    async fn fetch_attachment(
+        &self,
+        _attachment: &crate::Attachment,
+        _max_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        Err(Error::channel(
+            self.id().as_str(),
+            "attachments are not supported",
+        ))
+    }
+
     /// Show or hide a typing indicator. Default: no-op.
     async fn typing(&self, _conversation: &ConversationId, _on: bool) -> Result<()> {
         Ok(())

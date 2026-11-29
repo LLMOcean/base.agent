@@ -137,7 +137,9 @@ All of fmt, clippy and tests must pass before a change is considered done.
   `Router::restrict`, `restrict_skill`, `require_approval` (config overrides) and
   `ctx.has_role(..)`. Never bypass the router's checks by calling handlers directly. Approvals
   live in memory (lost on restart, by design). New channels must deliver reactions as
-  `MessageKind::Reaction` envelopes (`Envelope::with_reaction`). A handler that must wait for a
+  `MessageKind::Reaction` envelopes (`Envelope::with_reaction`) and media as
+  `Content::attachments` with `ChannelAdapter::fetch_attachment` (download on demand, enforce
+  `max_bytes`, never cache to disk). A handler that must wait for a
   human mid-turn uses `ctx.approval_handle(msg)` (the runtime delivers decisions directly; never
   wait for them through the conversation). LLM tools: `tools.roles` / `tools.approval` /
   `limits` in the `LlmAgent` config (`agent_llm::safety`); approval-gated tools are refused in

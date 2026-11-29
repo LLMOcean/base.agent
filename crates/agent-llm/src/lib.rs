@@ -25,6 +25,7 @@ pub mod cloud;
 mod config;
 #[cfg(feature = "eval")]
 pub mod eval;
+pub mod files;
 mod handler;
 mod http;
 pub mod http_tools;

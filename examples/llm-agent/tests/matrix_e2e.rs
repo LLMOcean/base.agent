@@ -621,3 +621,146 @@ async fn llm_agent_delegates_to_a_peer_llm_agent_over_matrix() {
     let _ = std::fs::remove_dir_all(&orch_store);
     let _ = std::fs::remove_dir_all(&worker_store);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dev stack: ./deploy/dev.sh up"]
+async fn image_in_an_encrypted_room_reaches_the_model_decrypted() {
+    const VISION_AGENT: &str = "@e2e-vision:localhost";
+    let homeserver = env("E2E_HOMESERVER", "http://localhost:8018");
+    let mock = MockServer::anthropic(vec![answer(&["I see a tiny PNG."])]).await;
+    let run = format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let store = std::env::temp_dir().join(format!("base-agent-e2e-vision-{run}"));
+    let matrix = MatrixChannel::new(MatrixConfig {
+        enabled: true,
+        homeserver: homeserver.clone(),
+        user: VISION_AGENT.into(),
+        password: Some(env("E2E_VISION_PASSWORD", "e2e-vision-dev-password")),
+        device_name: "base-agent-e2e".into(),
+        store_path: store.clone(),
+        store_passphrase: Some("e2e".into()),
+        invite_allowlist: vec!["*:localhost".into()],
+        ..MatrixConfig::default()
+    })
+    .unwrap();
+    let cfg = LlmAgentConfig {
+        llm: LlmConfig {
+            api_key: Some("test-key".into()),
+            base_url: Some(mock.base_url.clone()),
+            ..LlmConfig::default()
+        },
+        ..LlmAgentConfig::default()
+    };
+    let running = agent_runtime::testing::start_ready::<LlmAgent>(
+        AgentIdentity {
+            id: "e2e-vision".into(),
+            name: "Helper".into(),
+            user_ids: vec![],
+        },
+        cfg,
+        vec![Arc::new(matrix) as Arc<dyn ChannelAdapter>],
+        Settings::default(),
+        Duration::from_secs(90),
+    )
+    .await
+    .unwrap();
+
+    let alice = matrix_sdk::Client::builder()
+        .homeserver_url(&homeserver)
+        .build()
+        .await
+        .unwrap();
+    alice
+        .matrix_auth()
+        .login_username("alice", &env("E2E_ALICE_PASSWORD", "alice-dev-password"))
+        .send()
+        .await
+        .unwrap();
+    alice.sync_once(SyncSettings::default()).await.unwrap();
+    let agent_id: OwnedUserId = VISION_AGENT.parse().unwrap();
+    let latest: Arc<Mutex<Option<String>>> = Arc::default();
+    let (seen, from) = (latest.clone(), agent_id.clone());
+    alice.add_event_handler(move |ev: OriginalSyncRoomMessageEvent| {
+        let (seen, from) = (seen.clone(), from.clone());
+        async move {
+            if ev.sender == from
+                && let Some(text) = match &ev.content.relates_to {
+                    Some(Relation::Replacement(r)) => body(&r.new_content.msgtype),
+                    _ => body(&ev.content.msgtype),
+                }
+            {
+                *seen.lock().unwrap() = Some(text);
+            }
+        }
+    });
+    let syncer = alice.clone();
+    let alice_sync = tokio::spawn(async move {
+        let _ = syncer
+            .sync(SyncSettings::default().timeout(Duration::from_secs(5)))
+            .await;
+    });
+    let room = alice.create_dm(&agent_id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(Some(m)) = room.get_member(&agent_id).await
+                && *m.membership() == MembershipState::Join
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("agent did not join");
+    assert!(
+        room.latest_encryption_state().await.unwrap().is_encrypted(),
+        "DMs are encrypted"
+    );
+
+    let png = vec![0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 42];
+    room.send_attachment(
+        "pixel.png",
+        &mime::IMAGE_PNG,
+        png.clone(),
+        matrix_sdk::attachment::AttachmentConfig::new(),
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if latest.lock().unwrap().as_deref() == Some("I see a tiny PNG.") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no answer; last: {:?}", latest.lock().unwrap()));
+
+    use base64::Engine;
+    let blocks = mock.requests()[0].body["messages"][0]["content"].clone();
+    let image = blocks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "image")
+        .cloned()
+        .expect("an image block");
+    assert_eq!(image["source"]["media_type"], "image/png");
+    assert_eq!(
+        image["source"]["data"],
+        base64::engine::general_purpose::STANDARD.encode(&png),
+        "the agent decrypted the encrypted media"
+    );
+    eprintln!("encrypted image reached the model");
+
+    running.shutdown().await.unwrap();
+    alice_sync.abort();
+    let _ = room.leave().await;
+    let _ = std::fs::remove_dir_all(&store);
+}

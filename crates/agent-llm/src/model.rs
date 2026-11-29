@@ -27,6 +27,17 @@ pub enum Part {
         content: String,
         is_error: bool,
     },
+    /// An image (base64 `data`), sent by the user.
+    Image {
+        media_type: String,
+        data: String,
+    },
+    /// A document (base64 `data`, e.g. a PDF), sent by the user.
+    Document {
+        media_type: String,
+        data: String,
+        name: String,
+    },
     /// A provider-specific block that must be echoed back unchanged to the same provider (e.g.
     /// Claude thinking blocks with signatures, refusal-fallback markers). Other providers drop it.
     Opaque {

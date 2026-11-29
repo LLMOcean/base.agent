@@ -198,6 +198,15 @@ impl TurnContext {
     pub async fn typing(&self, msg: &Envelope, on: bool) -> Result<()> {
         self.channel.typing(&msg.conversation, on).await
     }
+
+    /// Download an attachment of the current message (in memory, at most `max_bytes`).
+    pub async fn fetch_attachment(
+        &self,
+        attachment: &crate::Attachment,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        self.channel.fetch_attachment(attachment, max_bytes).await
+    }
 }
 
 /// Peer discovery and agent-to-agent tasks on one channel (see [`TurnContext::peer_client`]).
