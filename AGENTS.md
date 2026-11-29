@@ -117,6 +117,15 @@ All of fmt, clippy and tests must pass before a change is considered done.
   `claude-opus-5-5`, effort set explicitly, server-side refusal fallbacks on, streaming on, no
   `temperature`/`thinking` fields, tool inputs validated before running. Tests use the mock API
   in `examples/llm-agent/tests/common`; never call the real API from `cargo test`.
+- **Access & approvals:** prefer config (`access:`) over code; in code use
+  `Router::restrict`, `restrict_skill`, `require_approval` (config overrides) and
+  `ctx.has_role(..)`. Never bypass the router's checks by calling handlers directly. Approvals
+  live in memory (lost on restart, by design). New channels must deliver reactions as
+  `MessageKind::Reaction` envelopes (`Envelope::with_reaction`).
+- **Guardrails:** inbound checks are `Middleware`; outbound checks implement `OutboundGuard`
+  (return them from `Agent::outbound_guards`). Everything sent goes through `ctx.send`/`ctx.edit`
+  so guards (incl. the built-in secret redaction) apply — don't call `ChannelAdapter::send` from
+  handlers. Audit events use `target: "audit"` and carry metadata only.
 - **Matrix tests:** every e2e test uses its own Matrix accounts (agents delete their account's
   old devices, so shared accounts break parallel tests).
 - **Add a channel adapter (upstream):** new crate `crates/channel-<name>`, implement

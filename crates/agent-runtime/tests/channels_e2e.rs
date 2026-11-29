@@ -124,6 +124,46 @@ impl Agent for TestAgent {
     }
 }
 
+/// Start an agent with the HTTP endpoints on a free port and wait until `/readyz` says every
+/// channel is ready (connected, synced, subscribed) — no fixed sleeps.
+async fn spawn_ready<A: Agent<Config = NoConfig>>(
+    channels: Vec<Arc<dyn ChannelAdapter>>,
+    id: &str,
+    mut settings: Settings,
+) -> (CancellationToken, tokio::task::JoinHandle<()>) {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    settings.http = agent_runtime::config::HttpConfig {
+        enabled: true,
+        bind: format!("127.0.0.1:{port}"),
+    };
+    let identity = AgentIdentity {
+        id: id.into(),
+        name: id.into(),
+        user_ids: vec![],
+    };
+    let stop = CancellationToken::new();
+    let token = stop.clone();
+    let task = tokio::spawn(async move {
+        agent_runtime::run_with::<A>(identity, NoConfig {}, channels, settings, token)
+            .await
+            .unwrap();
+    });
+    let url = format!("http://127.0.0.1:{port}/readyz");
+    for _ in 0..240 {
+        if let Ok(r) = reqwest::get(&url).await
+            && r.status().is_success()
+        {
+            return (stop, task);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("agent {id} not ready within 60s");
+}
+
 fn spawn(
     channels: Vec<Arc<dyn ChannelAdapter>>,
     id: &str,
@@ -426,8 +466,12 @@ fn mm_channel(bot: &str) -> MattermostChannel {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the dev stack with Mattermost: ./deploy/dev.sh mattermost"]
 async fn mattermost_dm_channel_threads_and_edits() {
-    let (stop, task) = spawn(vec![Arc::new(mm_channel("e2e-agent"))], "e2e-agent");
-    tokio::time::sleep(Duration::from_secs(2)).await; // websocket up
+    let (stop, task) = spawn_ready::<TestAgent>(
+        vec![Arc::new(mm_channel("e2e-agent"))],
+        "e2e-agent",
+        Settings::default(),
+    )
+    .await;
 
     let alice = MmUser::login("alice", "alice-dev-password").await;
     let bot = alice.user_id("e2e-agent").await;
@@ -552,8 +596,7 @@ async fn one_agent_on_matrix_nats_and_mattermost() {
         Arc::new(NatsChannel::new(nats_config(&prefix), "multi").unwrap()),
         Arc::new(mm_channel("e2e-multi")),
     ];
-    let (stop, task) = spawn(channels, "e2e-multi");
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    let (stop, task) = spawn_ready::<TestAgent>(channels, "e2e-multi", Settings::default()).await;
 
     // NATS
     let mut nats_user = NatsUser::new(&prefix, "alice").await;
@@ -644,6 +687,289 @@ async fn one_agent_on_matrix_nats_and_mattermost() {
     stop.cancel();
     task.await.unwrap();
     sync.abort();
+    let _ = room.leave().await;
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+// ---- Approvals (M8) ------------------------------------------------------------------------------
+
+/// `!deploy` needs approval by an admin.
+struct OpsAgent;
+struct DeployCmd;
+#[async_trait]
+impl Handler for DeployCmd {
+    async fn handle(&self, ctx: &mut TurnContext, _msg: &Envelope) -> Result<Reply> {
+        let target = ctx
+            .command
+            .as_ref()
+            .map(|c| c.args.clone())
+            .unwrap_or_default();
+        Ok(Reply::text(format!("deployed {target}")))
+    }
+}
+#[async_trait]
+impl Agent for OpsAgent {
+    type Config = NoConfig;
+    async fn init(_: NoConfig, _: &InitContext) -> Result<Self> {
+        Ok(OpsAgent)
+    }
+    fn card(&self) -> AgentCard {
+        AgentCard {
+            name: "ops".into(),
+            description: String::new(),
+            version: "0".into(),
+            skills: vec![],
+        }
+    }
+    fn routes(&self, r: &mut Router) {
+        r.command("deploy", DeployCmd);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dev stack with Mattermost: ./deploy/dev.sh up && ./deploy/dev.sh mattermost"]
+async fn sensitive_command_waits_for_an_approval_reaction_on_every_channel() {
+    use matrix_sdk::config::SyncSettings;
+    use matrix_sdk::ruma::OwnedUserId;
+    use matrix_sdk::ruma::api::client::room::create_room::v3::Request as CreateRoom;
+    use matrix_sdk::ruma::events::reaction::ReactionEventContent;
+    use matrix_sdk::ruma::events::relation::Annotation;
+    use matrix_sdk::ruma::events::room::member::MembershipState;
+    use matrix_sdk::ruma::events::room::message::{
+        MessageType, OriginalSyncRoomMessageEvent, RoomMessageEventContent,
+    };
+
+    let run = unique();
+    let prefix = format!("e2eops{run}");
+    let mm_admin = MmUser::login("mmadmin", "mmadmin-dev-password").await;
+    let access = agent_runtime::config::AccessConfig {
+        roles: std::collections::BTreeMap::from([(
+            "admin".to_owned(),
+            vec![
+                "@admin:localhost".to_owned(),
+                format!("mattermost/{}", mm_admin.id),
+                "nats/root".to_owned(),
+            ],
+        )]),
+        approvals: std::collections::BTreeMap::from([(
+            "deploy".to_owned(),
+            ApprovalRule::approvers(["admin"]),
+        )]),
+        ..Default::default()
+    };
+    let store = std::env::temp_dir().join(format!("base-agent-e2e-ops-{run}"));
+    let channels: Vec<Arc<dyn ChannelAdapter>> = vec![
+        Arc::new(
+            channel_matrix::MatrixChannel::new(channel_matrix::MatrixConfig {
+                enabled: true,
+                homeserver: "http://localhost:8018".into(),
+                user: "@e2e-ops:localhost".into(),
+                password: Some("e2e-ops-dev-password".into()),
+                device_name: "base-agent-e2e".into(),
+                store_path: store.clone(),
+                store_passphrase: Some("e2e".into()),
+                invite_allowlist: vec!["*:localhost".into()],
+                ..channel_matrix::MatrixConfig::default()
+            })
+            .unwrap(),
+        ),
+        Arc::new(NatsChannel::new(nats_config(&prefix), "ops").unwrap()),
+        Arc::new(mm_channel("e2e-ops")),
+    ];
+    let settings = Settings {
+        access,
+        ..Settings::default()
+    };
+    let (stop, task) = spawn_ready::<OpsAgent>(channels, "e2e-ops", settings).await;
+
+    // --- NATS: root approves with a reaction message.
+    let mut alice = NatsUser::new(&prefix, "alice").await;
+    let inbox = NatsChannel::inbox_of(&prefix, "ops");
+    alice.send(&inbox, "n1", "!deploy nats-prod").await;
+    let prompt = alice.next().await;
+    assert!(
+        prompt["text"].as_str().unwrap().contains("needs approval"),
+        "{prompt}"
+    );
+    let root = async_nats::connect(NATS_URL).await.unwrap();
+    let reaction = json!({"v":1,"id":"r1","from":"root","text":"✅","reply_to": NatsChannel::inbox_of(&prefix, "root"),
+                          "reaction":{"to": prompt["id"], "key":"✅"}});
+    root.publish(inbox.clone(), reaction.to_string().into())
+        .await
+        .unwrap();
+    root.flush().await.unwrap();
+    assert!(
+        alice.next().await["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("✅ Approved by root")
+    );
+    assert_eq!(alice.next().await["text"], "deployed nats-prod");
+    eprintln!("NATS: approved by reaction");
+
+    // --- Mattermost: mmadmin reacts ✅ on the prompt in town-square.
+    let mm_alice = MmUser::login("alice", "alice-dev-password").await;
+    let bot = mm_alice.user_id("e2e-ops").await;
+    let team = mm_alice
+        .api(reqwest::Method::GET, "/teams/name/dev", None)
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let town = mm_alice
+        .api(
+            reqwest::Method::GET,
+            &format!("/teams/{team}/channels/name/town-square"),
+            None,
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    mm_alice
+        .api(
+            reqwest::Method::POST,
+            &format!("/channels/{town}/members"),
+            Some(json!({"user_id": bot})),
+        )
+        .await;
+    let request = mm_alice
+        .post(&town, &format!("!deploy mm-prod-{run}"), None)
+        .await;
+    let prompt = mm_alice
+        .wait_post(&town, &bot, |p| {
+            p["root_id"] == request
+                && p["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("needs approval"))
+        })
+        .await;
+    // Nothing runs before the approval.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let early = mm_alice
+        .api(
+            reqwest::Method::GET,
+            &format!("/channels/{town}/posts?per_page=10"),
+            None,
+        )
+        .await;
+    assert!(
+        !early["posts"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|p| p["message"] == format!("deployed mm-prod-{run}"))
+    );
+    mm_admin
+        .api(reqwest::Method::POST, "/reactions", Some(json!({"user_id": mm_admin.id, "post_id": prompt["id"], "emoji_name": "white_check_mark"})))
+        .await;
+    mm_alice
+        .wait_post(&town, &bot, |p| {
+            p["message"] == format!("deployed mm-prod-{run}")
+        })
+        .await;
+    eprintln!("Mattermost: approved by reaction");
+
+    // --- Matrix: an encrypted room with alice, admin and the agent; admin reacts ✅.
+    async fn login(user: &str, password: &str) -> matrix_sdk::Client {
+        let c = matrix_sdk::Client::builder()
+            .homeserver_url("http://localhost:8018")
+            .build()
+            .await
+            .unwrap();
+        c.matrix_auth()
+            .login_username(user, password)
+            .send()
+            .await
+            .unwrap();
+        c.sync_once(SyncSettings::default()).await.unwrap();
+        c
+    }
+    let alice_mx = login("alice", "alice-dev-password").await;
+    let admin_mx = login("admin", "admin-dev-password").await;
+    let agent: OwnedUserId = "@e2e-ops:localhost".parse().unwrap();
+    let admin_id: OwnedUserId = "@admin:localhost".parse().unwrap();
+    let (tx, mut agent_msgs) = tokio::sync::mpsc::unbounded_channel();
+    let from = agent.clone();
+    admin_mx.add_event_handler(move |ev: OriginalSyncRoomMessageEvent| {
+        let (tx, from) = (tx.clone(), from.clone());
+        async move {
+            if ev.sender == from
+                && let MessageType::Text(t) = &ev.content.msgtype
+            {
+                let _ = tx.send((ev.event_id.clone(), t.body.clone()));
+            }
+        }
+    });
+    for c in [alice_mx.clone(), admin_mx.clone()] {
+        tokio::spawn(async move {
+            let _ = c.sync(SyncSettings::default()).await;
+        });
+    }
+    let mut create = CreateRoom::new();
+    create.invite = vec![agent.clone(), admin_id.clone()];
+    create.name = Some(format!("ops {run}"));
+    let room = alice_mx.create_room(create).await.unwrap();
+    let room_id = room.room_id().to_owned();
+    let admin_room = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(r) = admin_mx.join_room_by_id(&room_id).await {
+                return r;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("admin could not join");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(Some(m)) = room.get_member(&agent).await
+                && *m.membership() == MembershipState::Join
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("agent did not join");
+    tokio::time::sleep(Duration::from_secs(2)).await; // keys shared with all members
+
+    room.send(RoomMessageEventContent::text_plain(format!(
+        "!deploy matrix-prod-{run}"
+    )))
+    .await
+    .unwrap();
+    type Rx = tokio::sync::mpsc::UnboundedReceiver<(matrix_sdk::ruma::OwnedEventId, String)>;
+    async fn next_from_agent(
+        rx: &mut Rx,
+        pred: impl Fn(&str) -> bool,
+    ) -> (matrix_sdk::ruma::OwnedEventId, String) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let (id, body) = rx.recv().await.unwrap();
+                if pred(&body) {
+                    return (id, body);
+                }
+            }
+        })
+        .await
+        .expect("agent message not seen")
+    }
+    let (prompt_id, _) = next_from_agent(&mut agent_msgs, |b| b.contains("needs approval")).await;
+    admin_room
+        .send(ReactionEventContent::new(Annotation::new(
+            prompt_id,
+            "✅".into(),
+        )))
+        .await
+        .unwrap();
+    let expected = format!("deployed matrix-prod-{run}");
+    let (_, body) = next_from_agent(&mut agent_msgs, |b| b == expected).await;
+    eprintln!("Matrix: {body} after admin's ✅ reaction");
+
+    stop.cancel();
+    task.await.unwrap();
     let _ = room.leave().await;
     let _ = std::fs::remove_dir_all(&store);
 }

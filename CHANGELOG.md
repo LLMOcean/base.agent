@@ -6,6 +6,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 ## [Unreleased]
 
 ### Added
+- M8 permissions & safety: `access:` config (`AccessConfig`/`AccessPolicy`: roles from user
+  patterns incl. `channel/` prefixes, default roles, chat/command/skill requirements) enforced by
+  the router; `Router::{restrict, restrict_skill, require_approval}`; `TurnContext::{roles,
+  has_role}`. Approvals: sensitive commands post a request and run only after an approver's
+  reaction (✅/❌ and platform emoji names) or `!approve`/`!deny <id>`; no self-approval by
+  default; expiring, in memory. Reactions on Matrix (`m.reaction`), Mattermost
+  (`reaction_added`) and NATS (`reaction` field) as `MessageKind::Reaction` envelopes.
+- Guardrails: `OutboundGuard` trait + `Agent::outbound_guards`, applied to every send/edit
+  (replies, streamed edits, task results); built-in secret redaction (Anthropic/other `sk-`
+  keys, AWS, GitHub, Slack, Synapse tokens, JWTs, private keys) and inbound checks
+  (`max_input_chars`, `block_inbound`) via `guardrails:` config.
+- Metadata-only `audit` events for access decisions, approvals, redactions and refusals.
+- Echo agent: `!whoami`.
 - M7 channels: `channel-nats` (inbox subjects `<prefix>.<name>.inbox`, shared subjects, JSON
   wire format v1, optional durable JetStream inbox with ack, discovery via a JetStream KV bucket
   with expiring, refreshed cards) and `channel-mattermost` (bot token, WebSocket events with
@@ -82,6 +95,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
   (terminal and in-memory channels), echo agent in `agent/`.
 
 ### Changed
+- The runtime sends a handler's reply through `TurnContext::send` (guards apply; recorded in
+  history once).
 - A channel failing for good now stops the agent with an error (non-zero exit) so supervisors
   restart it; previously the agent exited cleanly.
 - Matrix ignores the login response's well-known homeserver hint: the configured `homeserver`

@@ -78,6 +78,26 @@ telemetry:
   # service_name: echo-agent                # defaults to identity.id
   # trace_filter: info,my_crate=debug       # exported spans; default drops matrix-sdk/ruma internals
 
+# Who may do what. Patterns: "@user:server", "*:server", "*", or "channel/<id>" (e.g.
+# "nats/alice", "mattermost/<user id>"). Requirement lists name roles ("*" = anyone).
+access:
+  roles:
+    admin: []                  # e.g. ["@you:example.org", "mattermost/8xk3…"]
+  default_roles: [user]        # everyone has these; [] = only listed users have roles
+  chat: []                     # roles allowed to chat (DMs/mentions); [] = anyone
+  commands: {}                 # e.g. { restart: [admin] }
+  skills: {}                   # task skill -> roles of callers, e.g. { deploy: [agents] }
+  approvals: {}                # e.g. { deploy: { approvers: [admin], timeout_secs: 600 } }
+  deny_message: "Sorry, you're not allowed to do that."
+
+# Built-in guardrails.
+guardrails:
+  max_input_chars: 20000       # longer messages / task inputs are refused; 0 = off
+  block_inbound: []            # regexes; matching messages are refused
+  redact_secrets: true         # API keys, tokens, private keys -> [redacted] in everything sent
+  redact_outbound: []          # extra regexes to redact
+  blocked_message: "Sorry, I can't process that message."
+
 # Agent-specific settings, deserialized into the agent's `Config` type.
 agent:
   prefix: ""

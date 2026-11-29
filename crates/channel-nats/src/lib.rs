@@ -102,6 +102,8 @@ pub struct NatsChannel {
     name: String,
     client: OnceCell<async_nats::Client>,
     card: Mutex<Option<serde_json::Value>>,
+    /// Subscriptions (and the JetStream consumer) are active.
+    listening: std::sync::atomic::AtomicBool,
 }
 
 impl NatsChannel {
@@ -121,6 +123,7 @@ impl NatsChannel {
             name,
             client: OnceCell::new(),
             card: Mutex::new(None),
+            listening: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -206,6 +209,7 @@ impl ChannelAdapter for NatsChannel {
         let mut caps = Capabilities::plain();
         caps.threads = true;
         caps.markdown = true;
+        caps.reactions = true;
         caps.max_len = Some(512 * 1024);
         caps
     }
@@ -214,10 +218,13 @@ impl ChannelAdapter for NatsChannel {
         Some(self.name.clone())
     }
 
+    /// Connected *and* subscribed: core NATS drops messages nobody is subscribed to yet.
     fn is_ready(&self) -> bool {
-        self.client
-            .get()
-            .is_some_and(|c| c.connection_state() == async_nats::connection::State::Connected)
+        self.listening.load(std::sync::atomic::Ordering::Acquire)
+            && self
+                .client
+                .get()
+                .is_some_and(|c| c.connection_state() == async_nats::connection::State::Connected)
     }
 
     async fn connect(&self) -> Result<()> {
@@ -283,6 +290,11 @@ impl ChannelAdapter for NatsChannel {
             durable = Some(consumer.messages().await.map_err(err)?);
         }
 
+        client.flush().await.map_err(err)?; // subscriptions are registered on the server
+        self.listening
+            .store(true, std::sync::atomic::Ordering::Release);
+        tracing::info!(subjects = ?subjects, jetstream = self.config.jetstream, "nats listening");
+
         // Keep the registry entry fresh while running (it expires after CARD_TTL).
         let mut refresh = tokio::time::interval(CARD_REFRESH);
         refresh.tick().await;
@@ -315,6 +327,8 @@ impl ChannelAdapter for NatsChannel {
                 }
             }
         }
+        self.listening
+            .store(false, std::sync::atomic::Ordering::Release);
         // Withdraw the card so peers stop seeing this agent.
         if let Ok(Some(store)) = self.registry().await {
             let _ = store.delete(&self.name).await;

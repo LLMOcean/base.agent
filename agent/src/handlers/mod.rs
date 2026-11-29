@@ -50,6 +50,24 @@ impl Handler for EchoTask {
     }
 }
 
+/// `!whoami`: your user ID and roles (handy when configuring `access:`).
+pub struct WhoAmI;
+
+#[async_trait]
+impl Handler for WhoAmI {
+    async fn handle(&self, ctx: &mut TurnContext, msg: &Envelope) -> Result<Reply> {
+        let roles = if ctx.roles().is_empty() {
+            "none".to_owned()
+        } else {
+            ctx.roles().join(", ")
+        };
+        Ok(Reply::text(format!(
+            "You are {} on {} (roles: {roles}).",
+            msg.sender.id, msg.channel
+        )))
+    }
+}
+
 /// Lists the agent's skills from its card.
 pub struct Help {
     text: String,

@@ -85,6 +85,15 @@ includes NATS; `./deploy/dev.sh mattermost` adds Mattermost (http://localhost:80
 alice-dev-password) with bot accounts and tokens for the dev agents, and `./deploy/dev.sh agent`
 then runs the agent on all channels.
 
+## Permissions and safety
+
+- **Access:** roles from user patterns; restrict chat, commands and task skills to roles
+  (`access:` in the config).
+- **Approvals:** sensitive commands wait for an approver's ✅ reaction (or `!approve <id>`).
+- **Guardrails:** oversized/blocked input is refused; secrets (API keys, tokens, private keys)
+  are redacted from everything the agent sends; forks add their own checks.
+- **Audit:** access decisions are logged as metadata-only `audit` events.
+
 ## Layout
 
 | Path | Owner | What |

@@ -100,6 +100,25 @@ if let Some(peer) = ctx.find_peer("translate").await? {
 Each agent needs **its own Matrix account**; two processes on one account delete each other's
 devices.
 
+### Permissions, approvals, guardrails
+
+Most of this is config (`access:` and `guardrails:` in `config/agent.yaml`, see
+`config/agent.example.yaml`). In code:
+
+```rust
+fn routes(&self, r: &mut Router) {
+    r.command("deploy", Deploy)
+        .restrict("deploy", &["ops", "admin"])                 // who may ask
+        .require_approval("deploy", ApprovalRule::approvers(["admin"]));  // who must approve
+}
+// In a handler: if !ctx.has_role("admin") { … }
+// Extra output checks: fn outbound_guards(&self) -> Vec<Arc<dyn OutboundGuard>>
+```
+
+An approval request is posted to the conversation; an approver reacts ✅ (or ❌), or answers
+`!approve <id>` / `!deny <id>`. The requester can't approve their own request (unless
+`allow_self: true`). `!whoami` in the echo agent shows your ID and roles.
+
 ### Using Claude (and MCP tools)
 
 ```toml

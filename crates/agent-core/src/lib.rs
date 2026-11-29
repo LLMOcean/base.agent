@@ -5,11 +5,13 @@
 //! This crate must never depend on a channel crate.
 
 pub mod a2a;
+pub mod access;
 mod agent;
 mod card;
 mod channel;
 mod context;
 mod error;
+pub mod guard;
 mod handler;
 mod middleware;
 mod router;
@@ -27,9 +29,11 @@ pub use router::Router;
 
 /// Timestamp type used in envelopes (UTC).
 pub type Timestamp = chrono::DateTime<chrono::Utc>;
+pub use access::{AccessConfig, AccessPolicy, ApprovalRule};
+pub use guard::{GuardDecision, OutboundGuard};
 pub use types::{
     AgentIdentity, ChannelId, Content, ConversationId, Envelope, HistoryEntry, MessageId,
-    MessageKind, Outgoing, Reply, Sender, ThreadId,
+    MessageKind, Outgoing, Reaction, Reply, Sender, ThreadId,
 };
 
 /// Everything an agent implementation usually needs.
@@ -41,5 +45,6 @@ pub mod prelude {
         Skill, ThreadId, TurnContext,
     };
     pub use crate::{AgentMessage, PeerAgent, TaskRequest, TaskState, TaskStatus};
+    pub use crate::{ApprovalRule, GuardDecision, OutboundGuard};
     pub use async_trait::async_trait;
 }

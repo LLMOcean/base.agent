@@ -1,7 +1,9 @@
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 
-use crate::{AgentCard, AgentIdentity, MiddlewareStack, Result, Router};
+use std::sync::Arc;
+
+use crate::{AgentCard, AgentIdentity, MiddlewareStack, OutboundGuard, Result, Router};
 
 /// What the runtime hands an agent during [`Agent::init`].
 #[derive(Debug, Clone)]
@@ -45,4 +47,9 @@ pub trait Agent: Sized + Send + Sync + 'static {
 
     /// Add agent-specific middleware. Runs after the framework's built-in middleware.
     fn middleware(&self, _stack: &mut MiddlewareStack) {}
+
+    /// Extra checks on everything the agent sends (after the built-in secret redaction).
+    fn outbound_guards(&self) -> Vec<Arc<dyn OutboundGuard>> {
+        Vec::new()
+    }
 }

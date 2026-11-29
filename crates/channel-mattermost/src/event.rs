@@ -34,6 +34,9 @@ pub(crate) struct Parsed {
 /// Parse a `posted` / `post_edited` event; `None` for other events, system posts and the
 /// agent's own posts.
 pub(crate) fn parse(event: &Value, own_user_id: &str) -> Option<Parsed> {
+    if event["event"] == "reaction_added" {
+        return parse_reaction(event, own_user_id);
+    }
     let kind = match event["event"].as_str()? {
         "posted" => MessageKind::Message,
         "post_edited" => MessageKind::Edit,
@@ -87,6 +90,54 @@ pub(crate) fn parse(event: &Value, own_user_id: &str) -> Option<Parsed> {
     Some(Parsed {
         envelope,
         channel_type: data["channel_type"].as_str().map(str::to_owned),
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct ReactionData {
+    user_id: String,
+    post_id: String,
+    emoji_name: String,
+    #[serde(default)]
+    channel_id: String,
+    #[serde(default)]
+    create_at: i64,
+}
+
+/// `reaction_added` → a reaction envelope (`key` is the emoji name, e.g. `white_check_mark`).
+fn parse_reaction(event: &Value, own_user_id: &str) -> Option<Parsed> {
+    let r: ReactionData = serde_json::from_str(event["data"]["reaction"].as_str()?).ok()?;
+    if r.user_id == own_user_id {
+        return None;
+    }
+    let channel = if r.channel_id.is_empty() {
+        event["broadcast"]["channel_id"].as_str()?.to_owned()
+    } else {
+        r.channel_id
+    };
+    let sender = Sender {
+        id: r.user_id.clone(),
+        display_name: None,
+        is_bot: false,
+    };
+    let id = format!(
+        "reaction:{}:{}:{}:{}",
+        r.post_id, r.user_id, r.emoji_name, r.create_at
+    );
+    let mut envelope = Envelope::new(
+        id,
+        MATTERMOST_CHANNEL,
+        channel,
+        sender,
+        Content::text(r.emoji_name.clone()),
+    )
+    .with_reaction(r.post_id, r.emoji_name);
+    if let Some(ts) = chrono_from_ms(r.create_at) {
+        envelope.timestamp = ts;
+    }
+    Some(Parsed {
+        envelope,
+        channel_type: None,
     })
 }
 
@@ -147,6 +198,19 @@ mod tests {
         assert_eq!(e.thread.as_ref().map(|t| t.as_str()), Some("p0"));
         assert!(e.sender.is_bot);
         assert_eq!(e.content.payload.unwrap()["kind"], "task");
+    }
+
+    #[test]
+    fn reactions() {
+        let reaction = json!({"user_id":"u-root","post_id":"p9","emoji_name":"white_check_mark","channel_id":"c1","create_at":1});
+        let ev = json!({"event":"reaction_added","data":{"reaction": reaction.to_string()}});
+        let e = parse(&ev, "u-bot").unwrap().envelope;
+        assert_eq!(e.kind, MessageKind::Reaction);
+        let r = e.reaction.unwrap();
+        assert_eq!((r.to.as_str(), r.key.as_str()), ("p9", "white_check_mark"));
+        assert_eq!(e.conversation.as_str(), "c1");
+        let own = json!({"event":"reaction_added","data":{"reaction": json!({"user_id":"u-bot","post_id":"p","emoji_name":"x"}).to_string()}});
+        assert!(parse(&own, "u-bot").is_none());
     }
 
     #[test]

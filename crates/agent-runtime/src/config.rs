@@ -5,8 +5,10 @@
 
 use std::path::Path;
 
+pub use crate::guardrails::GuardrailsConfig;
 pub use crate::http::HttpConfig;
 pub use agent_context::ContextConfig;
+pub use agent_core::AccessConfig;
 use agent_core::AgentIdentity;
 pub use agent_telemetry::TelemetryConfig;
 use figment::Figment;
@@ -33,6 +35,10 @@ pub struct Config<A> {
     #[serde(default)]
     pub telemetry: TelemetryConfig,
     #[serde(default)]
+    pub access: AccessConfig,
+    #[serde(default)]
+    pub guardrails: GuardrailsConfig,
+    #[serde(default)]
     pub agent: A,
 }
 
@@ -44,6 +50,8 @@ impl<A> Config<A> {
             pipeline: self.pipeline.clone(),
             context: self.context.clone(),
             http: self.http.clone(),
+            access: self.access.clone(),
+            guardrails: self.guardrails.clone(),
         }
     }
 }
@@ -55,6 +63,8 @@ pub struct Settings {
     pub pipeline: PipelineConfig,
     pub context: ContextConfig,
     pub http: HttpConfig,
+    pub access: AccessConfig,
+    pub guardrails: GuardrailsConfig,
 }
 
 /// `pipeline:` section: built-in inbound filters.

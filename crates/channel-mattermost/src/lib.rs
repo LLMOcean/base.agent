@@ -260,6 +260,7 @@ impl ChannelAdapter for MattermostChannel {
         let mut caps = Capabilities::plain();
         caps.threads = true;
         caps.edits = true;
+        caps.reactions = true;
         caps.markdown = true;
         caps.typing = true;
         caps.max_len = Some(MAX_POST_LEN);

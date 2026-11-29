@@ -117,7 +117,8 @@ plus any configured shared subjects. Messages are JSON; unknown fields are ignor
   "mentions": ["echo-agent"],        // optional; in shared subjects, the agent answers mentions
   "agent": true,                     // set by agents
   "payload": { "v": 1, "kind": "task", … },   // optional, as above
-  "edit_of": "…"                     // optional; edits are ignored by default
+  "edit_of": "…",                    // optional; edits are ignored by default
+  "reaction": {"to": "<message id>", "key": "✅"}   // optional; a reaction (approvals)
 }
 ```
 

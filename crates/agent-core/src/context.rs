@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::guard::{GuardDecision, OutboundGuard, WITHHELD_TEXT};
 use crate::{
     AgentIdentity, Capabilities, ChannelAdapter, Content, Envelope, Error, HistoryEntry, MessageId,
     Outgoing, PeerAgent, Result, TaskClient, TaskRequest, TaskStatus,
@@ -24,6 +25,9 @@ pub struct TurnContext {
     /// Messages sent directly by the handler (in order; edits update the entry). The runtime
     /// adds them to the conversation history after the handler returns.
     sent: std::sync::Mutex<Vec<(MessageId, Outgoing)>>,
+    guards: Vec<Arc<dyn OutboundGuard>>,
+    /// The sender's roles (set by the router from the `access:` policy).
+    roles: Vec<String>,
     /// Command parsed by the router, if a command route matched.
     pub command: Option<Command>,
     /// The task, if this message is a task from another agent (set by the runtime).
@@ -39,9 +43,43 @@ impl TurnContext {
             history: Vec::new(),
             tasks: None,
             sent: std::sync::Mutex::default(),
+            guards: Vec::new(),
+            roles: Vec::new(),
             command: None,
             task: None,
         }
+    }
+
+    /// Attach outbound guards (set by the runtime).
+    #[must_use]
+    pub fn with_guards(mut self, guards: Vec<Arc<dyn OutboundGuard>>) -> Self {
+        self.guards = guards;
+        self
+    }
+
+    /// The sender's roles from the `access:` policy (e.g. `["admin", "user"]`).
+    pub fn roles(&self) -> &[String] {
+        &self.roles
+    }
+
+    pub fn has_role(&self, role: &str) -> bool {
+        self.roles.iter().any(|r| r == role)
+    }
+
+    pub(crate) fn set_roles(&mut self, roles: Vec<String>) {
+        self.roles = roles;
+    }
+
+    /// Run the outbound guards; a blocked message is replaced by a placeholder.
+    pub fn guard(&self, mut out: Outgoing) -> Outgoing {
+        for guard in &self.guards {
+            if let GuardDecision::Block(reason) = guard.check(&mut out) {
+                tracing::warn!(target: "audit", event = "outbound_blocked", reason, "message withheld");
+                out.content = Content::text(WITHHELD_TEXT);
+                break;
+            }
+        }
+        out
     }
 
     /// Attach the task client (set by the runtime).
@@ -110,6 +148,7 @@ impl TurnContext {
 
     /// Send an arbitrary message on the originating channel.
     pub async fn send(&self, out: Outgoing) -> Result<MessageId> {
+        let out = self.guard(out);
         let id = self.channel.send(out.clone()).await?;
         self.sent_lock().push((id.clone(), out));
         Ok(id)
@@ -117,6 +156,7 @@ impl TurnContext {
 
     /// Edit a message previously sent on the originating channel (for streaming replies).
     pub async fn edit(&self, id: &MessageId, out: Outgoing) -> Result<()> {
+        let out = self.guard(out);
         self.channel.edit(id, out.clone()).await?;
         if let Some(entry) = self.sent_lock().iter_mut().find(|(sent, _)| sent == id) {
             entry.1 = out;

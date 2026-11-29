@@ -42,6 +42,15 @@ pub struct WireMessage {
     /// Set when this message replaces (edits) an earlier one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edit_of: Option<String>,
+    /// Set when this message is a reaction (`key`, e.g. "✅") to message `to`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reaction: Option<WireReaction>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireReaction {
+    pub to: String,
+    pub key: String,
 }
 
 impl WireMessage {
@@ -79,7 +88,10 @@ impl WireMessage {
             .with_mentions(self.mentions);
         env.thread = self.thread.map(Into::into);
         env.reply_to = self.in_reply_to.map(Into::into);
-        env
+        match self.reaction {
+            Some(r) => env.with_reaction(r.to, r.key),
+            None => env,
+        }
     }
 
     /// Wire form of an outgoing message from agent `name`.
@@ -98,6 +110,7 @@ impl WireMessage {
             agent: true,
             payload: out.content.payload.clone(),
             edit_of: None,
+            reaction: None,
         }
     }
 }
@@ -144,6 +157,15 @@ mod tests {
         let env = w.into_envelope(INBOX, Some("_INBOX.abc"), INBOX);
         assert_eq!(env.conversation.as_str(), "_INBOX.abc");
         assert_eq!(env.kind, MessageKind::Edit);
+    }
+
+    #[test]
+    fn reactions() {
+        let w: WireMessage =
+            serde_json::from_str(r#"{"from":"root","reaction":{"to":"m1","key":"✅"}}"#).unwrap();
+        let env = w.into_envelope("team.chat", None, INBOX);
+        assert_eq!(env.kind, MessageKind::Reaction);
+        assert_eq!(env.reaction.unwrap().to.as_str(), "m1");
     }
 
     #[test]

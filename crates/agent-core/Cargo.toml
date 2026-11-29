@@ -15,6 +15,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "macros"] }
 tokio-util.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true }

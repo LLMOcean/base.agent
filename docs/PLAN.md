@@ -238,4 +238,4 @@ pub trait Middleware: Send + Sync {
 | M5 ✅ | Agent-card state events, registry room, agent-to-agent structured messages | Two agents discover each other and exchange a task |
 | M6 ✅ | LLM + MCP crates, streaming via edits | LLM agent answers in Element and uses an MCP tool |
 | M7 ✅ | NATS and Mattermost adapters | Same agent works on all three channels without code changes |
-| M8 | Guardrail hooks, approval flow, allowlists/roles | Sensitive command requires approval reaction |
+| M8 ✅ | Guardrail hooks, approval flow, allowlists/roles | Sensitive command requires approval reaction |

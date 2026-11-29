@@ -40,6 +40,7 @@ struct Shared {
     permits: Semaphore,
     metrics: Arc<Metrics>,
     tasks: Arc<TaskBroker>,
+    guards: Vec<Arc<dyn agent_core::OutboundGuard>>,
 }
 
 /// Run an agent on the given channels until `shutdown` is cancelled or all channels finish.
@@ -58,6 +59,8 @@ pub async fn run_with<A: Agent>(
         pipeline,
         context,
         http: http_cfg,
+        access,
+        guardrails,
     } = settings;
 
     // HTTP first, so liveness and metrics are available while channels connect.
@@ -94,8 +97,12 @@ pub async fn run_with<A: Agent>(
 
     let mut router = Router::new();
     agent.routes(&mut router);
+    router.set_access(access);
+    // Built-in guardrails first, then the agent's own middleware and guards.
     let mut stack = MiddlewareStack::new();
+    let mut guards = crate::guardrails::install(&guardrails, &mut stack)?;
     agent.middleware(&mut stack);
+    guards.extend(agent.outbound_guards());
 
     let registry: HashMap<ChannelId, Arc<dyn ChannelAdapter>> =
         channels.iter().map(|c| (c.id(), Arc::clone(c))).collect();
@@ -127,6 +134,7 @@ pub async fn run_with<A: Agent>(
         permits: Semaphore::new(runtime.max_concurrency.max(1)),
         metrics,
         tasks: TaskBroker::new(registry.clone()),
+        guards,
     });
 
     // Channels → inbound queue.
@@ -424,12 +432,15 @@ async fn process(
         let started = Instant::now();
 
         let history = shared.context.recent(key);
-        shared.context.push(key, HistoryEntry::inbound(&env));
+        if env.kind != MessageKind::Reaction {
+            shared.context.push(key, HistoryEntry::inbound(&env));
+        }
 
         let tasks: Arc<dyn agent_core::TaskClient> = Arc::clone(&shared.tasks) as _;
         let mut ctx = TurnContext::new(Arc::clone(&shared.identity), Arc::clone(channel))
             .with_history(history)
-            .with_tasks(tasks);
+            .with_tasks(tasks)
+            .with_guards(shared.guards.clone());
         let task = match AgentMessage::from_content(&env.content) {
             Some(AgentMessage::Task(task)) => Some(task),
             _ => None,
@@ -440,13 +451,6 @@ async fn process(
             .run(&mut ctx, &env, &shared.router)
             .instrument(tracing::info_span!("handle"))
             .await;
-        // Replies the handler sent itself (e.g. streamed) belong in the history too.
-        for (id, out) in ctx.sent_messages() {
-            shared
-                .context
-                .push(key, HistoryEntry::outbound(&shared.identity, id, &out));
-        }
-
         // A task always gets a status back: the handler's result becomes its output.
         let reply = match &task {
             Some(task) => Ok(Reply::Message(
@@ -461,17 +465,9 @@ async fn process(
                 if task.is_some() {
                     out = out.with_mentions(vec![env.sender.id.clone()]);
                 }
-                match channel
-                    .send(out.clone())
-                    .instrument(tracing::info_span!("send"))
-                    .await
-                {
-                    Ok(id) => {
-                        shared
-                            .context
-                            .push(key, HistoryEntry::outbound(&shared.identity, id, &out));
-                        Outcome::Replied
-                    }
+                // Through the context: outbound guards apply, and it's recorded as sent.
+                match ctx.send(out).instrument(tracing::info_span!("send")).await {
+                    Ok(_) => Outcome::Replied,
                     Err(e) => {
                         tracing::warn!(error = %e, "failed to send reply");
                         Outcome::SendFailed
@@ -483,6 +479,13 @@ async fn process(
                 Outcome::HandlerFailed
             }
         };
+        // Everything sent for this message (streamed replies, approvals, the reply) goes into
+        // the conversation history, with edits applied.
+        for (id, out) in ctx.sent_messages() {
+            shared
+                .context
+                .push(key, HistoryEntry::outbound(&shared.identity, id, &out));
+        }
         let elapsed = started.elapsed();
         shared
             .metrics

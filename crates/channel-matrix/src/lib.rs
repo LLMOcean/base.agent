@@ -32,6 +32,7 @@ use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
 use matrix_sdk::event_handler::RawEvent;
 use matrix_sdk::ruma::api::client::keys::get_keys;
 use matrix_sdk::ruma::api::client::uiaa;
+use matrix_sdk::ruma::events::reaction::OriginalSyncReactionEvent;
 use matrix_sdk::ruma::events::room::encrypted::OriginalSyncRoomEncryptedEvent;
 use matrix_sdk::ruma::events::room::member::{MembershipState, StrippedRoomMemberEvent};
 use matrix_sdk::ruma::events::room::message::{
@@ -474,6 +475,7 @@ impl ChannelAdapter for MatrixChannel {
         let mut caps = Capabilities::plain();
         caps.threads = true;
         caps.edits = true;
+        caps.reactions = true;
         caps.markdown = true;
         caps.typing = true;
         caps.max_len = Some(30_000);
@@ -575,6 +577,36 @@ impl ChannelAdapter for MatrixChannel {
                 }
             },
         );
+        // Reactions (used to approve requests).
+        let reaction_tx = tx.clone();
+        client.add_event_handler(move |ev: OriginalSyncReactionEvent, room: Room| {
+            let tx = reaction_tx.clone();
+            async move {
+                if ev.sender == room.own_user_id() || ev.origin_server_ts < started {
+                    return;
+                }
+                let display_name = match room.get_member_no_sync(&ev.sender).await {
+                    Ok(Some(member)) => member.display_name().map(ToOwned::to_owned),
+                    _ => None,
+                };
+                let sender = agent_core::Sender {
+                    id: ev.sender.to_string(),
+                    display_name,
+                    is_bot: false,
+                };
+                let annotation = &ev.content.relates_to;
+                let env = Envelope::new(
+                    ev.event_id.to_string(),
+                    MATRIX_CHANNEL,
+                    room.room_id().to_string(),
+                    sender,
+                    agent_core::Content::text(annotation.key.clone()),
+                )
+                .direct(convert::is_direct(&room).await)
+                .with_reaction(annotation.event_id.to_string(), annotation.key.clone());
+                let _ = tx.send(env).await;
+            }
+        });
         client.add_event_handler(
             |ev: OriginalSyncRoomEncryptedEvent, room: Room| async move {
                 // Only reached when decryption failed (decrypted events arrive as messages).

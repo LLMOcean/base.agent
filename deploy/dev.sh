@@ -30,6 +30,7 @@ USERS=(
   "e2e-peer:e2e-peer-dev-password:no"
   "e2e-llm:e2e-llm-dev-password:no"
   "e2e-multi:e2e-multi-dev-password:no"
+  "e2e-ops:e2e-ops-dev-password:no"
   "llm-agent:llm-agent-dev-password:no"
 )
 [[ $AGENT == echo-agent ]] || USERS+=("$AGENT:$AGENT_DEV_PASSWORD:no")
@@ -67,7 +68,7 @@ create_users() {
 
 # Mattermost: users, a team, and one bot account (with token) per agent account above.
 MM_SECRETS=.dev-secrets/mattermost
-MM_BOTS=(echo-agent e2e-agent e2e-asker e2e-peer e2e-llm e2e-multi llm-agent)
+MM_BOTS=(echo-agent e2e-agent e2e-asker e2e-peer e2e-llm e2e-multi e2e-ops llm-agent)
 [[ " ${MM_BOTS[*]} " == *" $AGENT "* ]] || MM_BOTS+=("$AGENT")
 
 mmctl() { "${COMPOSE[@]}" exec -T mattermost mmctl --local "$@"; }

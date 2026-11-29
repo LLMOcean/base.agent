@@ -113,6 +113,15 @@ pub enum MessageKind {
     Message,
     /// An edit of an earlier message (ignored by default).
     Edit,
+    /// A reaction to an earlier message (see [`Envelope::reaction`]); used for approvals.
+    Reaction,
+}
+
+/// A reaction: `key` (an emoji, or a platform emoji name like `white_check_mark`) on message `to`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reaction {
+    pub to: MessageId,
+    pub key: String,
 }
 
 /// A normalized inbound message. Channel adapters convert platform messages into this.
@@ -133,6 +142,8 @@ pub struct Envelope {
     pub reply_to: Option<MessageId>,
     /// True for one-to-one conversations (DMs), where every message is addressed to the agent.
     pub direct: bool,
+    /// Set for [`MessageKind::Reaction`].
+    pub reaction: Option<Reaction>,
     pub timestamp: DateTime<Utc>,
 }
 
@@ -156,6 +167,7 @@ impl Envelope {
             mentions: Vec::new(),
             reply_to: None,
             direct: false,
+            reaction: None,
             timestamp: Utc::now(),
         }
     }
@@ -164,6 +176,17 @@ impl Envelope {
     #[must_use]
     pub fn direct(mut self, direct: bool) -> Self {
         self.direct = direct;
+        self
+    }
+
+    /// Make this a reaction envelope.
+    #[must_use]
+    pub fn with_reaction(mut self, to: impl Into<MessageId>, key: impl Into<String>) -> Self {
+        self.kind = MessageKind::Reaction;
+        self.reaction = Some(Reaction {
+            to: to.into(),
+            key: key.into(),
+        });
         self
     }
 
