@@ -68,7 +68,7 @@ esc() {
 # and the `agent:` section of config/agent.yaml its LLM settings.
 write_llm_template() {
   rm -rf agent/src/handlers agent/tests
-  mkdir -p agent/tests
+  mkdir -p agent/tests agent/evals
   cat >agent/Cargo.toml <<'TOML'
 # FORK-OWNED: this crate is your agent. Rename it with scripts/new-agent.sh after forking.
 [package]
@@ -90,7 +90,7 @@ serde.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-agent-llm = { workspace = true, features = ["testing"] }
+agent-llm = { workspace = true, features = ["testing", "eval"] }
 channel-cli.workspace = true
 serde_json.workspace = true
 tokio-util.workspace = true
@@ -215,6 +215,39 @@ async fn answers_a_dm_using_the_word_count_tool() {
     task.await.unwrap();
 }
 RS
+  cat >agent/evals/word-count.yaml <<'YAML'
+# Eval scenario: `cargo test -p agent --test evals` (mock model), or with EVAL_LIVE=1 and an
+# API key against the real model, graded by `judge`. See agent_llm::eval for all checks.
+name: counts words with the tool
+mock:
+  - tool: word_count
+    input: { text: "one two three" }
+  - text: That's 3 words.
+turns:
+  - user: "How many words are in 'one two three'?"
+    expect:
+      tool_calls: [word_count]
+      contains: ["3"]
+      judge: Says the text has 3 words.
+YAML
+  cat >agent/tests/evals.rs <<'RS'
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! Eval scenarios in `agent/evals/`. Mock model by default; `EVAL_LIVE=1` uses the real one.
+
+use agent_llm::eval::{EvalOptions, run_dir};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scenarios_pass() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/evals");
+    let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../config/agent.yaml");
+    let report = run_dir::<agent::Extension>(dir, config, &EvalOptions::from_env(), |_| {})
+        .await
+        .unwrap();
+    eprintln!("{report}");
+    assert!(report.passed(), "{report}");
+}
+RS
   cat >agent/README.md <<'MD'
 # LLM agent
 
@@ -223,7 +256,8 @@ An LLM agent built on `agent_llm::LlmAgent`.
 - Settings: the `agent:` section of `config/agent.yaml` (model, instructions, commands, skills,
   knowledge, MCP servers). API key: `ANTHROPIC_API_KEY` in `.env`.
 - Rust tools and handlers: `agent/src/lib.rs` (`Extension`).
-- Tests: `cargo test -p agent` (mock model API).
+- Tests: `cargo test -p agent` (mock model API). Evals: `agent/evals/*.yaml`, run by
+  `cargo test -p agent --test evals`; `EVAL_LIVE=1` runs them against the real model.
 MD
   # Replace the `agent:` section (the last one in the file) with LLM settings.
   awk '/^agent:/ { exit } { print }' config/agent.yaml >config/agent.yaml.tmp

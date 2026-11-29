@@ -53,6 +53,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
   with_subagents}`.
 - `Skill::input_schema` (optional, A2A-compatible card extension, see `docs/PROTOCOL.md`);
   config skills publish it via `skills[].input_schema`.
+- LLM metrics (`agent_llm::metrics`): `agent_llm_requests_total`, `agent_llm_request_seconds`,
+  `agent_llm_tokens_total`, `agent_tool_calls_total`, `agent_tool_call_seconds`, and
+  `agent_llm_cost_usd_total` when `llm.pricing` is set (no built-in prices). Recorded through
+  the new `agent_core::Recorder` (`InitContext::recorder`, set by the runtime).
+- OpenTelemetry GenAI spans: `chat {model}` and `execute_tool {tool}` with `gen_ai.*`
+  attributes (metadata only).
+- Evals (`agent-llm` feature `eval`): YAML scenarios run against the real agent with a scripted
+  mock model (CI) or the live model (`EVAL_LIVE=1`) — checks on tool calls, answer text, model
+  calls, and an LLM judge; `eval::run_dir`. The `--llm` template and `examples/llm-agent` ship
+  scenarios.
+- `agent_runtime::run_built`: run an already-built agent (tests, evals).
+- `docs/LLM.md`: building LLM agents (config, tools, knowledge, workflows, safety,
+  multi-agent, evals, metrics).
 - Dev stack: Matrix account `e2e-tools` for the tool-approval e2e test.
 - `agent-core`: `PeerClient` (`TurnContext::peer_client`), a cloneable handle for peer
   discovery and tasks.

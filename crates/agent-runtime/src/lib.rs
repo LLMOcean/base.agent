@@ -25,7 +25,7 @@ use clap::Parser;
 use tokio_util::sync::CancellationToken;
 
 pub use config::{Config, Settings};
-pub use runtime::run_with;
+pub use runtime::{run_built, run_with};
 
 /// Command-line arguments shared by every agent binary.
 #[derive(Debug, Parser)]

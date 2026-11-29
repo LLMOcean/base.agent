@@ -30,7 +30,7 @@ tokio.workspace = true
 
 [dev-dependencies]
 agent-mcp.workspace = true
-agent-llm = { workspace = true, features = ["testing"] }
+agent-llm = { workspace = true, features = ["testing", "eval"] }
 channel-cli.workspace = true
 channel-matrix.workspace = true
 matrix-sdk.workspace = true

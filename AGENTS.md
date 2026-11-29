@@ -106,6 +106,8 @@ All of fmt, clippy and tests must pass before a change is considered done.
   `cargo test`. Integration tests against the docker-compose stack go behind `#[ignore]` or a
   feature flag.
 - Keep the "no plaintext in the Matrix store" test passing.
+- LLM agents: behavior changes (prompts, tools, models) get an eval scenario
+  (`agent/evals/*.yaml`, see `docs/LLM.md`); CI runs them with the mock model.
 
 ## Common tasks
 
@@ -123,7 +125,7 @@ All of fmt, clippy and tests must pass before a change is considered done.
   MCP) is config in the `agent:` section, Rust goes in the `LlmExtension` (`agent/src/lib.rs`).
   Lower level: embed `LlmConfig` in your config, `config.llm.build_provider()`
   (`llm.provider: anthropic | openai`), register `LlmHandler` routes. See `examples/llm-agent`
-  and `docs/FORKING.md`. Knowledge = operator documents loaded at startup, never messages. Own
+  and `docs/LLM.md`. Knowledge = operator documents loaded at startup, never messages. Own
   tools: `agent_llm::tool(name, desc, |args: T, ctx| async {..})` with
   `T: Deserialize + JsonSchema`. Workflow steps in handlers: `Llm::{ask, extract, classify}`.
   Code talks to providers only through the neutral `agent_llm::model` types. Claude via raw HTTP

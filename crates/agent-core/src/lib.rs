@@ -19,7 +19,7 @@ mod router;
 mod types;
 
 pub use a2a::{AgentMessage, PeerAgent, TaskClient, TaskRequest, TaskState, TaskStatus};
-pub use agent::{Agent, InitContext};
+pub use agent::{Agent, InitContext, Recorder};
 pub use card::{AgentCard, Skill};
 pub use channel::{Capabilities, ChannelAdapter};
 pub use context::{Command, PeerClient, TurnContext};

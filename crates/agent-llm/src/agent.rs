@@ -23,11 +23,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use agent_core::Recorder;
 use agent_core::prelude::*;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::knowledge::{Knowledge, KnowledgeConfig};
+use crate::metrics::MeteredProvider;
 use crate::multi::{PeerToolsConfig, SubagentConfig};
 use crate::safety::{Limits, ToolPolicy};
 use crate::{Llm, LlmConfig, LlmHandler, LlmProvider, Tool, ToolSet};
@@ -233,6 +235,25 @@ impl<E: LlmExtension> LlmAgent<E> {
         identity: AgentIdentity,
         provider: Arc<dyn LlmProvider>,
     ) -> Result<Self> {
+        Self::build_with(config, identity, provider, None).await
+    }
+
+    /// [`build`](Self::build) with a metrics recorder: model calls and tool calls are recorded
+    /// (see [`crate::metrics`]).
+    pub async fn build_with(
+        config: LlmAgentConfig<E::Config>,
+        identity: AgentIdentity,
+        provider: Arc<dyn LlmProvider>,
+        recorder: Option<Arc<dyn Recorder>>,
+    ) -> Result<Self> {
+        let provider: Arc<dyn LlmProvider> = match &recorder {
+            Some(r) => Arc::new(MeteredProvider::new(
+                provider,
+                Arc::clone(r),
+                config.llm.pricing.clone(),
+            )),
+            None => provider,
+        };
         let mut instructions = match (&config.instructions.file, &config.instructions.system) {
             (Some(file), _) => std::fs::read_to_string(file)
                 .map_err(|e| config_err(&format!("instructions.file {}", file.display()), e))?,
@@ -287,7 +308,8 @@ impl<E: LlmExtension> LlmAgent<E> {
             .with_tool_policy(config.tools)
             .with_limits(config.limits)
             .with_peer_tools(config.peers)
-            .with_subagents(config.subagents);
+            .with_subagents(config.subagents)
+            .with_recorder(recorder);
         let commands = config
             .commands
             .iter()
@@ -339,7 +361,7 @@ impl<E: LlmExtension> Agent for LlmAgent<E> {
             .llm
             .build_provider()
             .map_err(|e| config_err("llm", e))?;
-        Self::build(config, ctx.identity.clone(), provider).await
+        Self::build_with(config, ctx.identity.clone(), provider, ctx.recorder.clone()).await
     }
 
     fn card(&self) -> AgentCard {

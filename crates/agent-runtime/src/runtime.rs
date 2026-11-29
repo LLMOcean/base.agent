@@ -56,6 +56,49 @@ pub async fn run_with<A: Agent>(
     settings: Settings,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
+    run_inner(
+        identity,
+        channels,
+        settings,
+        shutdown,
+        |identity, recorder| async move {
+            A::init(
+                agent_config,
+                &InitContext::new(identity).with_recorder(recorder),
+            )
+            .await
+        },
+    )
+    .await
+}
+
+/// Like [`run_with`], for an agent that is already built (tests and evals that construct the
+/// agent themselves, e.g. with a mock model). `Agent::init` is not called.
+pub async fn run_built<A: Agent>(
+    agent: A,
+    identity: AgentIdentity,
+    channels: Vec<Arc<dyn ChannelAdapter>>,
+    settings: Settings,
+    shutdown: CancellationToken,
+) -> anyhow::Result<()> {
+    run_inner(identity, channels, settings, shutdown, |_, _| async move {
+        Ok(agent)
+    })
+    .await
+}
+
+async fn run_inner<A, F, Fut>(
+    identity: AgentIdentity,
+    channels: Vec<Arc<dyn ChannelAdapter>>,
+    settings: Settings,
+    shutdown: CancellationToken,
+    make_agent: F,
+) -> anyhow::Result<()>
+where
+    A: Agent,
+    F: FnOnce(AgentIdentity, Arc<dyn agent_core::Recorder>) -> Fut,
+    Fut: std::future::Future<Output = agent_core::Result<A>>,
+{
     let Settings {
         runtime,
         pipeline,
@@ -94,7 +137,8 @@ pub async fn run_with<A: Agent>(
     }
 
     let identity = Arc::new(identity);
-    let agent = A::init(agent_config, &InitContext::new((*identity).clone())).await?;
+    let recorder: Arc<dyn agent_core::Recorder> = Arc::new(MetricsRecorder(Arc::clone(&metrics)));
+    let agent = make_agent((*identity).clone(), recorder).await?;
     let card = agent.card();
 
     let mut router = Router::new();
@@ -552,6 +596,27 @@ fn card_json(
         );
     }
     value
+}
+
+/// Prometheus-backed [`agent_core::Recorder`] for optional subsystems (LLM calls, tools).
+struct MetricsRecorder(Arc<Metrics>);
+
+impl agent_core::Recorder for MetricsRecorder {
+    fn llm_request(&self, provider: &str, model: &str, outcome: &str, seconds: f64) {
+        self.0.llm_request(provider, model, outcome, seconds);
+    }
+
+    fn llm_tokens(&self, model: &str, kind: &str, tokens: u64) {
+        self.0.llm_tokens(model, kind, tokens);
+    }
+
+    fn llm_cost(&self, model: &str, usd: f64) {
+        self.0.llm_cost(model, usd);
+    }
+
+    fn tool_call(&self, tool: &str, outcome: &str, seconds: f64) {
+        self.0.tool_call(tool, outcome, seconds);
+    }
 }
 
 #[cfg(test)]

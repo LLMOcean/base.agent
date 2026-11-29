@@ -1073,3 +1073,61 @@ async fn orchestrator_delegates_to_a_subagent_with_its_own_model_and_tools() {
     assert_eq!(report["content"], "Order 4711: shipped.");
     t.stop().await;
 }
+
+// ---- metrics ----------------------------------------------------------------------------------
+
+async fn http_get(port: u16, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut out = String::new();
+    stream.read_to_string(&mut out).await.unwrap();
+    out
+}
+
+#[tokio::test]
+async fn llm_and_tool_metrics_are_exported_without_content() {
+    let mock = MockServer::anthropic(lookup_then_answer(&["Shipped."])).await;
+    let mut cfg = config(&mock);
+    cfg.llm.pricing.insert(
+        "claude-opus-5-5".into(),
+        serde_json::from_value(json!({"input": 5.0, "output": 25.0})).unwrap(),
+    );
+    let (channel, mut h) = MemoryChannel::new("mem");
+    let identity = AgentIdentity {
+        id: "llm-agent".into(),
+        name: "Helper".into(),
+        user_ids: vec![],
+    };
+    let running = agent_runtime::testing::start_ready::<LlmAgent>(
+        identity,
+        cfg,
+        vec![channel as Arc<dyn ChannelAdapter>],
+        Settings::default(),
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap();
+    h.inject(dm("m1", "Where is order 4711?")).await;
+    let reply = tokio::time::timeout(Duration::from_secs(15), h.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.content.text, "Shipped.");
+
+    let metrics = http_get(running.http_port, "/metrics").await;
+    for line in [
+        r#"agent_llm_requests_total{provider="anthropic",model="claude-opus-5-5",outcome="ok"} 2"#,
+        r#"agent_llm_tokens_total{model="claude-opus-5-5",kind="input"} 200"#,
+        r#"agent_llm_tokens_total{model="claude-opus-5-5",kind="output"} 40"#,
+        r#"agent_tool_calls_total{tool="demo__lookup_order",outcome="ok"} 1"#,
+        r#"agent_llm_cost_usd_total{model="claude-opus-5-5"} 0.002"#, // 200 × $5/M + 40 × $25/M
+    ] {
+        assert!(metrics.contains(line), "missing {line}\n{metrics}");
+    }
+    assert!(!metrics.contains("4711"), "no message content in metrics");
+    running.shutdown().await.unwrap();
+}

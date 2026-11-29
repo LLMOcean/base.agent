@@ -8,6 +8,7 @@ Fork this repo to build a new agent.
 - Rules for contributors and AI assistants: [`AGENTS.md`](AGENTS.md)
 - This fork's agent: [`agent/README.md`](agent/README.md)
 - **Start a new agent:** [`docs/FORKING.md`](docs/FORKING.md) — fork, `scripts/new-agent.sh`, stay in sync
+- **LLM agents:** [`docs/LLM.md`](docs/LLM.md) — config-only agents, tools, knowledge, safety, multi-agent, evals
 - Agents talking to agents: [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — registry room, tasks
 - LLM agents (Claude + MCP tools, streaming replies): [`examples/llm-agent`](examples/llm-agent)
 

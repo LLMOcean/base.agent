@@ -3,11 +3,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use agent_core::Recorder;
 use agent_core::prelude::*;
 use async_trait::async_trait;
 
 use crate::Tool;
 use crate::chat::{ChatOutcome, ChatSink, NullSink, run_chat};
+use crate::metrics::{metered_tool, metered_tools};
 use crate::model::Usage;
 use crate::model::{Message, ModelRequest, Role};
 use crate::multi::{PeerTools, PeerToolsConfig, SubagentConfig, SubagentTool, subagent_tool_name};
@@ -29,6 +31,7 @@ pub struct LlmHandler {
     budget: Option<Arc<TokenBudget>>,
     peers: Option<Arc<PeerTools>>,
     subagents: Arc<Vec<SubagentConfig>>,
+    recorder: Option<Arc<dyn Recorder>>,
     max_tool_rounds: u32,
     edit_interval: Duration,
 }
@@ -45,6 +48,7 @@ impl LlmHandler {
             budget: None,
             peers: None,
             subagents: Arc::default(),
+            recorder: None,
             max_tool_rounds: config.max_tool_rounds,
             edit_interval: Duration::from_millis(config.stream_edit_interval_ms),
         }
@@ -86,6 +90,14 @@ impl LlmHandler {
     #[must_use]
     pub fn with_peer_tools(mut self, config: PeerToolsConfig) -> Self {
         self.peers = config.enabled.then(|| Arc::new(PeerTools::new(config)));
+        self
+    }
+
+    /// Record tool calls (see [`crate::metrics`]). Model calls are recorded by wrapping the
+    /// provider in a [`MeteredProvider`](crate::metrics::MeteredProvider).
+    #[must_use]
+    pub fn with_recorder(mut self, recorder: Option<Arc<dyn Recorder>>) -> Self {
+        self.recorder = recorder;
         self
     }
 
@@ -184,6 +196,9 @@ impl Handler for LlmHandler {
         let mut tools = self
             .policy
             .apply(&base, &tool_ctx, self.limits.max_tool_calls);
+        if let Some(r) = &self.recorder {
+            tools = metered_tools(&tools, r);
+        }
         let sub_usage = Arc::new(std::sync::Mutex::new(Usage::default()));
         let subs: Vec<Arc<dyn Tool>> = self
             .subagents
@@ -193,12 +208,16 @@ impl Handler for LlmHandler {
                     .allows(&subagent_tool_name(&s.name), &tool_ctx.roles)
             })
             .map(|s| {
-                Arc::new(SubagentTool::new(
+                let sub: Arc<dyn Tool> = Arc::new(SubagentTool::new(
                     s,
                     Arc::clone(&self.provider),
                     &tools,
                     Arc::clone(&sub_usage),
-                )) as Arc<dyn Tool>
+                ));
+                match &self.recorder {
+                    Some(r) => metered_tool(sub, r),
+                    None => sub,
+                }
             })
             .collect();
         tools.extend(subs);

@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use serde_json::json;
+use tracing::Instrument;
 
 use crate::model::{Message, ModelRequest, Part, Response, Role, StopReason, StreamEvent, Usage};
 use crate::tools::{ToolContext, ToolOutput, ToolSet, validate};
@@ -151,7 +152,67 @@ pub async fn run_chat(
 }
 
 /// One model call, streaming text to the sink.
+/// One model call, in an OpenTelemetry GenAI `chat {model}` span (metadata only: no prompt
+/// or completion content).
 async fn stream_round(
+    provider: &dyn LlmProvider,
+    request: &ModelRequest,
+    shown: &str,
+    sink: &mut dyn ChatSink,
+) -> Result<Response, LlmError> {
+    let model = request.model.as_deref().unwrap_or(provider.model());
+    let span = tracing::info_span!(
+        "gen_ai.chat",
+        "otel.name" = format!("chat {model}"),
+        "otel.kind" = "client",
+        "gen_ai.operation.name" = "chat",
+        "gen_ai.provider.name" = provider.name(),
+        "gen_ai.request.model" = model,
+        "gen_ai.response.model" = tracing::field::Empty,
+        "gen_ai.response.finish_reasons" = tracing::field::Empty,
+        "gen_ai.usage.input_tokens" = tracing::field::Empty,
+        "gen_ai.usage.output_tokens" = tracing::field::Empty,
+        "error.type" = tracing::field::Empty,
+    );
+    let result = stream_round_inner(provider, request, shown, sink)
+        .instrument(span.clone())
+        .await;
+    match &result {
+        Ok(r) => {
+            span.record("gen_ai.response.model", r.model.as_str());
+            span.record("gen_ai.response.finish_reasons", finish_reason(&r.stop));
+            span.record("gen_ai.usage.input_tokens", r.usage.input_tokens);
+            span.record("gen_ai.usage.output_tokens", r.usage.output_tokens);
+        }
+        Err(e) => {
+            span.record("error.type", error_type(e));
+        }
+    }
+    result
+}
+
+fn finish_reason(stop: &StopReason) -> &str {
+    match stop {
+        StopReason::EndTurn => "end_turn",
+        StopReason::ToolUse => "tool_use",
+        StopReason::MaxTokens => "max_tokens",
+        StopReason::Refusal => "refusal",
+        StopReason::Other(o) => o,
+    }
+}
+
+fn error_type(e: &LlmError) -> &'static str {
+    match e {
+        LlmError::Config(_) => "config",
+        LlmError::Api { .. } => "api",
+        LlmError::Http(_) => "http",
+        LlmError::Stream(_) => "stream",
+        LlmError::Refused => "refused",
+        LlmError::Output(_) => "output",
+    }
+}
+
+async fn stream_round_inner(
     provider: &dyn LlmProvider,
     request: &ModelRequest,
     shown: &str,
@@ -186,6 +247,31 @@ async fn stream_round(
 }
 
 async fn run_tool(
+    tools: &ToolSet,
+    ctx: &ToolContext,
+    response: &Response,
+    id: &str,
+    name: &str,
+    input: &serde_json::Value,
+) -> Part {
+    let span = tracing::info_span!(
+        "gen_ai.execute_tool",
+        "otel.name" = format!("execute_tool {name}"),
+        "gen_ai.operation.name" = "execute_tool",
+        "gen_ai.tool.name" = name,
+        "gen_ai.tool.call.id" = id,
+        "error.type" = tracing::field::Empty,
+    );
+    let part = run_tool_inner(tools, ctx, response, id, name, input)
+        .instrument(span.clone())
+        .await;
+    if matches!(part, Part::ToolResult { is_error: true, .. }) {
+        span.record("error.type", "tool_error");
+    }
+    part
+}
+
+async fn run_tool_inner(
     tools: &ToolSet,
     ctx: &ToolContext,
     response: &Response,

@@ -22,12 +22,15 @@ mod agent;
 mod anthropic;
 mod chat;
 mod config;
+#[cfg(feature = "eval")]
+pub mod eval;
 mod handler;
 mod http;
 pub mod knowledge;
 mod llm;
 #[cfg(feature = "mcp")]
 pub mod mcp;
+pub mod metrics;
 pub mod model;
 pub mod multi;
 mod openai;

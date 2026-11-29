@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
 use serde::Deserialize;
 
+use crate::metrics::ModelPrice;
 use crate::{AnthropicClient, LlmError, LlmProvider, OpenAiClient};
 
 /// Default Claude model.
@@ -54,6 +56,9 @@ pub struct LlmConfig {
     pub read_timeout_secs: u64,
     /// Options for `provider: openai`.
     pub openai: OpenAiOptions,
+    /// Prices (USD per million tokens) by model, for the `agent_llm_cost_usd` metric. Empty:
+    /// no cost metric.
+    pub pricing: BTreeMap<String, ModelPrice>,
 }
 
 /// Options for OpenAI-compatible servers.
@@ -99,6 +104,7 @@ impl Default for LlmConfig {
             max_retries: 2,
             read_timeout_secs: 180,
             openai: OpenAiOptions::default(),
+            pricing: BTreeMap::new(),
         }
     }
 }

@@ -84,9 +84,12 @@ version = "1.0.1"
 dependencies = [
  "agent-core",
  "agent-llm",
+ "agent-runtime",
  "async-trait",
  "axum",
  "bytes",
+ "channel-cli",
+ "figment",
  "futures-util",
  "reqwest",
  "rmcp",
@@ -95,6 +98,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 

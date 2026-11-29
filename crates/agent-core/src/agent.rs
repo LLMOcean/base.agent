@@ -6,18 +6,52 @@ use std::sync::Arc;
 use crate::{AgentCard, AgentIdentity, MiddlewareStack, OutboundGuard, Result, Router};
 
 /// What the runtime hands an agent during [`Agent::init`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct InitContext {
     /// The agent's identity, from the `identity:` config section.
     pub identity: AgentIdentity,
+    /// Metrics for optional subsystems (LLM calls, tools), set by the runtime.
+    pub recorder: Option<Arc<dyn Recorder>>,
+}
+
+impl std::fmt::Debug for InitContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InitContext")
+            .field("identity", &self.identity)
+            .field("recorder", &self.recorder.is_some())
+            .finish()
+    }
 }
 
 impl InitContext {
     /// Create an init context.
     pub fn new(identity: AgentIdentity) -> Self {
-        Self { identity }
+        Self {
+            identity,
+            recorder: None,
+        }
     }
+
+    /// Attach a metrics recorder.
+    #[must_use]
+    pub fn with_recorder(mut self, recorder: Arc<dyn Recorder>) -> Self {
+        self.recorder = Some(recorder);
+        self
+    }
+}
+
+/// Records metrics of optional subsystems (implemented by the runtime with Prometheus). Values
+/// are metadata only: provider/model/tool names and outcomes, never content.
+pub trait Recorder: Send + Sync {
+    /// One model request finished: `outcome` is `ok`, `refusal`, `max_tokens` or `error`.
+    fn llm_request(&self, provider: &str, model: &str, outcome: &str, seconds: f64);
+    /// Tokens used; `kind`: `input`, `output`, `cache_read`, `cache_write`.
+    fn llm_tokens(&self, model: &str, kind: &str, tokens: u64);
+    /// Estimated cost in USD (only with configured prices).
+    fn llm_cost(&self, model: &str, usd: f64);
+    /// One tool call finished: `outcome` is `ok` or `error`.
+    fn tool_call(&self, tool: &str, outcome: &str, seconds: f64);
 }
 
 /// The trait a fork implements. One process runs exactly one `Agent`.

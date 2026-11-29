@@ -188,7 +188,7 @@ to ask) return an error to the model instead. Tool output is marked untrusted in
 prompt. Replies stream by editing one message. The API key comes from `ANTHROPIC_API_KEY`
 (or `OPENAI_API_KEY`; optional for local servers). Test against `agent_llm::testing` (mock model
 APIs) — the template's `agent/tests/agent.rs` shows how. Lower-level building blocks
-(`LlmHandler`, `run_chat`, `ToolSet`) work in any agent too. Full example:
+(`LlmHandler`, `run_chat`, `ToolSet`) work in any agent too. Guide: [`docs/LLM.md`](LLM.md). Full example:
 [`examples/llm-agent`](../examples/llm-agent).
 
 ## 4. Keeping up with upstream
