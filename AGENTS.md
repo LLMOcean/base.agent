@@ -120,6 +120,8 @@ All of fmt, clippy and tests must pass before a change is considered done.
 3. Test with `agent_llm::testing::TestAgent` (LLM agents) and eval scenarios in
    `agent/evals/`; `cargo test -p agent` must pass. Never call a real model in tests.
 4. `cargo run -q -p agent -- doctor --json` checks the live setup (logins, API key, MCP).
+   `cargo run -q -p agent -- dev` opens a browser playground (http://127.0.0.1:8099) with a
+   per-turn inspector; it restarts on config/asset changes.
 5. Only edit fork-owned files (`agent/**`, `config/agent.yaml`, `agent/README.md`,
    `.env.example`); refresh `config/agent.schema.json` with `cargo run -q -p agent -- schema`.
 

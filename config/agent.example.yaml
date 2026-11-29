@@ -11,6 +11,9 @@ identity:
 channels:
   cli:
     enabled: true          # chat with the agent on stdin/stdout
+  dev:
+    enabled: false         # browser playground (`agent dev` turns it on); loopback only
+    bind: 127.0.0.1:8099
   matrix:
     enabled: false
     homeserver: https://matrix.example.org

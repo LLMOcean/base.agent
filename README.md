@@ -7,7 +7,9 @@ Fork this repo to build a new agent.
 - Design and milestones: [`docs/PLAN.md`](docs/PLAN.md)
 - Rules for contributors and AI assistants: [`AGENTS.md`](AGENTS.md)
 - This fork's agent: [`agent/README.md`](agent/README.md)
+- **First agent in 10 minutes:** [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md) — template, `agent check`, `agent dev` playground, tests
 - **Start a new agent:** [`docs/FORKING.md`](docs/FORKING.md) — fork, `scripts/new-agent.sh`, stay in sync
+- **Deploy:** [`docs/DEPLOY.md`](docs/DEPLOY.md) — Docker Compose, published images, Grafana dashboard
 - **LLM agents:** [`docs/LLM.md`](docs/LLM.md) — config-only agents, tools, knowledge, safety, multi-agent, evals
 - Agents talking to agents: [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — registry room, tasks
 - LLM agents (Claude + MCP tools, streaming replies): [`examples/llm-agent`](examples/llm-agent)

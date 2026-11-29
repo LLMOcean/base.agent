@@ -8,6 +8,7 @@
 //! All signals carry metadata only — never message content (AGENTS.md hard rule 3).
 
 mod metrics;
+pub mod turns;
 
 pub use metrics::{Metrics, Outcome};
 
@@ -113,6 +114,12 @@ pub fn init(
     tracing_subscriber::registry()
         .with(fmt_layer.with_filter(filter))
         .with(otel_layer)
+        // Dev playground turn inspector (idle unless enabled; metadata only).
+        .with(
+            turns::TurnLayer.with_filter(tracing_subscriber::filter::filter_fn(
+                turns::TurnLayer::wanted,
+            )),
+        )
         .try_init()
         .map_err(|e| anyhow::anyhow!("installing tracing subscriber: {e}"))?;
 

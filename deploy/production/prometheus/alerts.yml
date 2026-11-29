@@ -1,0 +1,30 @@
+# Alert rules for one agent. Wire Alertmanager (or Grafana alerting) to deliver them.
+groups:
+  - name: agent
+    rules:
+      - alert: AgentDown
+        expr: up{job="agent"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "The agent is down or /metrics is unreachable" }
+      - alert: AgentHandlerFailures
+        expr: sum(rate(agent_messages_handled_total{outcome=~"handler_failed|send_failed"}[10m])) > 0.05
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Messages are failing (handler or send errors)" }
+      - alert: AgentSlowReplies
+        expr: histogram_quantile(0.95, sum by (le) (rate(agent_message_handling_seconds_bucket[10m]))) > 60
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "p95 time to handle a message is over 60 s" }
+      - alert: LlmErrors
+        expr: >
+          sum(rate(agent_llm_requests_total{outcome="error"}[10m]))
+            / clamp_min(sum(rate(agent_llm_requests_total[10m])), 1e-9) > 0.1
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "More than 10% of model requests fail" }
+      - alert: LlmCostSpike
+        expr: sum(increase(agent_llm_cost_usd_total[1h])) > 20
+        labels: { severity: warning }
+        annotations: { summary: "Model cost over 20 USD in the last hour (needs llm.pricing)" }

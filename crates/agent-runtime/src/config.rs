@@ -123,6 +123,9 @@ impl From<IdentityConfig> for AgentIdentity {
 pub struct ChannelsConfig {
     #[serde(default)]
     pub cli: CliConfig,
+    /// Browser playground for development (`agent dev`).
+    #[serde(default)]
+    pub dev: crate::dev::DevConfig,
     #[cfg(feature = "matrix")]
     #[serde(default)]
     pub matrix: channel_matrix::MatrixConfig,

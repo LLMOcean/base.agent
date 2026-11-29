@@ -79,6 +79,10 @@
         "cli": {
           "$ref": "#/$defs/CliConfig"
         },
+        "dev": {
+          "$ref": "#/$defs/DevConfig",
+          "description": "Browser playground for development (`agent dev`)."
+        },
         "matrix": {
           "$ref": "#/$defs/MatrixConfig"
         },
@@ -100,6 +104,21 @@
         }
       },
       "description": "`channels.cli:` section."
+    },
+    "DevConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "bind": {
+          "type": "string",
+          "description": "Loopback address for the playground (other addresses are refused).",
+          "default": "127.0.0.1:8099"
+        }
+      },
+      "description": "`channels.dev` config."
     },
     "MatrixConfig": {
       "type": "object",

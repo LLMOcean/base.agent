@@ -1,0 +1,78 @@
+# Production deployment of one agent (one process = one agent).
+#
+#   cp ../../.env.example .env        # fill in the secrets (never commit .env)
+#   docker compose up -d              # the agent
+#   docker compose --profile monitoring up -d   # + Prometheus and Grafana (http://127.0.0.1:3000)
+#   docker compose --profile tracing up -d      # + Jaeger (http://127.0.0.1:16686)
+#
+# Image: AGENT_IMAGE (default: build from this repository). CI publishes multi-arch images to
+# ghcr.io/<owner>/<repo>:<version> on every tag. See docs/DEPLOY.md.
+name: ${COMPOSE_PROJECT_NAME:-agent}
+
+services:
+  agent:
+    image: ${AGENT_IMAGE:-local/agent:latest}
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      BASE_AGENT_CONFIG: /app/config/agent.yaml
+      BASE_AGENT__HTTP__ENABLED: "true"
+      BASE_AGENT__HTTP__BIND: 0.0.0.0:8090
+      BASE_AGENT__TELEMETRY__LOG_FORMAT: json
+    volumes:
+      - agent-data:/app/data            # crypto store (keys only, never messages): back it up
+    ports:
+      - "127.0.0.1:8090:8090"           # /healthz /readyz /metrics /.well-known/agent-card.json
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      # No curl in the image: probe /readyz with bash's /dev/tcp.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8090 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
+
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v3.5.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+
+  grafana:
+    profiles: [monitoring]
+    image: grafana/grafana:12.1.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+
+  jaeger:
+    profiles: [tracing]
+    image: jaegertracing/jaeger:2.23.0
+    restart: unless-stopped
+    ports: ["127.0.0.1:16686:16686"]    # UI; the agent sends OTLP/HTTP to jaeger:4318
+
+volumes:
+  agent-data:
+  prometheus-data:
+  grafana-data:

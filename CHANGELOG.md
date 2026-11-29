@@ -5,6 +5,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
 ## [Unreleased]
 
+### Added
+- Dev playground: the `dev` channel (`channels.dev`, loopback only) serves a browser chat at
+  http://127.0.0.1:8099 — chat as any user, approve/deny tool calls with buttons, and a turn
+  inspector (model rounds, tool calls, tokens, latency) from `agent_telemetry::turns`, a
+  metadata-only tracing layer (last 50 turns, in memory, off unless the dev channel runs).
+- `agent dev`: the playground plus an in-process restart when the config, `.env` or
+  `agent/assets/` change (the runtime's HTTP endpoints stay off to avoid port clashes).
+- Docker deploy kit: `deploy/production/compose.yaml` (read-only, no capabilities, `/readyz`
+  healthcheck, log rotation, crypto-store volume) with optional `monitoring` (Prometheus with
+  alert rules, Grafana with a provisioned dashboard) and `tracing` (Jaeger) profiles;
+  `.github/workflows/image.yml` publishes multi-arch images (amd64 + arm64, built natively) to
+  GHCR on tags; `docs/DEPLOY.md`.
+- Docs site: mdBook (`docs/book.toml`, `docs/SUMMARY.md`) with the Rust API docs, published to
+  GitHub Pages by `.github/workflows/docs.yml`; `docs/GETTING_STARTED.md` ("your first agent in
+  10 minutes"); CI builds the book.
+
 ## [2.2.0] - 2026-11-29
 
 Developer experience: configs are checked (typos with "did you mean", missing secrets), the

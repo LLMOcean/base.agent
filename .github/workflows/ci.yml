@@ -46,6 +46,11 @@ jobs:
           else  # self-hosted runners may not have it
             docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:stable deploy/dev.sh scripts/*.sh
           fi
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook
+      - name: docs site builds
+        run: mdbook build docs
       - name: assistant skills and config schema are up to date
         run: |
           scripts/sync-skills.sh --check
