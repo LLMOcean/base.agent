@@ -275,12 +275,28 @@ async fn encrypted_dm_roundtrip_survives_restart_without_plaintext_on_disk() {
     let first_device = std::fs::read_to_string(store.join("device_id")).unwrap();
     std::fs::remove_dir_all(&store).unwrap();
     let (stop, task) = start_agent(&store).await;
+    // Alice's client must learn about the new device before it sends, or it encrypts for the
+    // old device only (a real client catches up on its next sync; here we wait for that).
+    let new_device = std::fs::read_to_string(store.join("device_id")).unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(devices) = alice.encryption().get_user_devices(&bot).await
+                && devices
+                    .devices()
+                    .any(|d| d.device_id().as_str() == new_device.trim())
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("alice never saw the agent's new device");
     let secret3 = format!("secret-three-{run}");
     room.send(RoomMessageEventContent::text_plain(&secret3))
         .await
         .unwrap();
     expect_reply(&mut inbox, &format!("echo: {secret3}")).await;
-    let new_device = std::fs::read_to_string(store.join("device_id")).unwrap();
     assert_ne!(
         first_device, new_device,
         "a new store must get a new device"

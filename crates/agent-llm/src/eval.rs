@@ -33,8 +33,8 @@
 //! }
 //! ```
 //!
-//! Approval-gated tools can't be evaluated (nobody approves); scenarios with them fail at the
-//! reply timeout.
+//! Approval-gated tools: set `approvals: approve` (or `deny`) on the turn; an eval approver
+//! holding every approver role answers each request. Without it, a request fails the turn.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -97,8 +97,38 @@ pub struct EvalTurn {
     pub user: String,
     #[serde(default = "default_sender")]
     pub from: String,
+    /// How to answer approval requests for gated tools in this turn (an eval approver holding
+    /// every approver role decides). Unset: a request fails the turn.
+    #[serde(default)]
+    pub approvals: Option<ApprovalAnswer>,
     #[serde(default)]
     pub expect: Expect,
+}
+
+/// The eval approver's decision on approval requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalAnswer {
+    Approve,
+    Deny,
+}
+
+/// The user that answers approval requests in evals.
+const EVAL_APPROVER: &str = "@approver:eval";
+
+/// The request's ID, if `text` is an approval request (`… reply `!approve <id>` …`).
+fn approval_request_id(text: &str) -> Option<&str> {
+    if !text.starts_with("🔐") {
+        return None;
+    }
+    text.split("`!approve ").nth(1)?.split('`').next()
+}
+
+/// Status lines the approval flow posts (not the agent's answer).
+fn is_approval_note(text: &str) -> bool {
+    ["✅ Approved by ", "❌ Denied by ", "⌛ Request "]
+        .iter()
+        .any(|p| text.starts_with(p))
 }
 
 fn default_sender() -> String {
@@ -290,6 +320,17 @@ pub async fn run_file<E: LlmExtension>(
     };
     let mut agent_config = config.agent;
     configure(&mut agent_config);
+    // The eval approver may decide every approval the agent's tool policy can ask for.
+    for rule in agent_config.tools.approval.values() {
+        for role in &rule.approvers {
+            settings
+                .access
+                .roles
+                .entry(role.clone())
+                .or_default()
+                .push(EVAL_APPROVER.into());
+        }
+    }
     let live: Option<Arc<dyn LlmProvider>> = match options.mode {
         EvalMode::Live => Some(
             agent_config
@@ -335,16 +376,53 @@ pub async fn run_file<E: LlmExtension>(
         )
         .direct(true);
         handle.inject(env).await;
-        let reply = match tokio::time::timeout(options.timeout, handle.recv()).await {
-            Ok(Some(out)) => out.content.text,
-            Ok(None) => {
-                result.failures.push(format!("turn {n}: the agent stopped"));
-                break;
+        let mut approvals_seen = 0;
+        let reply = loop {
+            let out = match tokio::time::timeout(options.timeout, handle.recv()).await {
+                Ok(Some(out)) => out,
+                Ok(None) => break Err("the agent stopped".to_owned()),
+                Err(_) => break Err(format!("no answer within {:?}", options.timeout)),
+            };
+            let text = out.content.text;
+            if let Some(id) = approval_request_id(&text) {
+                approvals_seen += 1;
+                let Some(answer) = turn.approvals else {
+                    break Err(format!(
+                        "a tool asked for approval; set `approvals: approve` or `deny` ({text})"
+                    ));
+                };
+                let command = match answer {
+                    ApprovalAnswer::Approve => format!("!approve {id}"),
+                    ApprovalAnswer::Deny => format!("!deny {id}"),
+                };
+                let approver = Sender {
+                    id: EVAL_APPROVER.into(),
+                    display_name: Some("Eval approver".into()),
+                    is_bot: false,
+                };
+                handle
+                    .inject(
+                        Envelope::new(
+                            format!("turn-{n}-approval-{approvals_seen}"),
+                            "eval",
+                            out.conversation.clone(),
+                            approver,
+                            Content::text(command),
+                        )
+                        .direct(true),
+                    )
+                    .await;
+                continue;
             }
-            Err(_) => {
-                result
-                    .failures
-                    .push(format!("turn {n}: no answer within {:?}", options.timeout));
+            if is_approval_note(&text) {
+                continue;
+            }
+            break Ok(text);
+        };
+        let reply = match reply {
+            Ok(r) => r,
+            Err(e) => {
+                result.failures.push(format!("turn {n}: {e}"));
                 break;
             }
         };
@@ -509,6 +587,16 @@ mod tests {
         assert!(is_subsequence(&v(&["a", "c"]), &v(&["a", "b", "c"])));
         assert!(!is_subsequence(&v(&["c", "a"]), &v(&["a", "b", "c"])));
         assert!(is_subsequence(&v(&[]), &v(&[])));
+    }
+
+    #[test]
+    fn recognizes_approval_requests_and_notes() {
+        let prompt = "🔐 Tool `refund` with `{}` requested by Alice needs approval (admin). React ✅ \
+                      to approve or ❌ to deny, or reply `!approve ab12cd` / `!deny ab12cd`.";
+        assert_eq!(approval_request_id(prompt), Some("ab12cd"));
+        assert_eq!(approval_request_id("Refunded."), None);
+        assert!(is_approval_note("✅ Approved by Eval approver."));
+        assert!(!is_approval_note("Done."));
     }
 
     #[test]

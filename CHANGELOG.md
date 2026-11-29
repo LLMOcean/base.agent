@@ -61,7 +61,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
   attributes (metadata only).
 - Evals (`agent-llm` feature `eval`): YAML scenarios run against the real agent with a scripted
   mock model (CI) or the live model (`EVAL_LIVE=1`) — checks on tool calls, answer text, model
-  calls, and an LLM judge; `eval::run_dir`. The `--llm` template and `examples/llm-agent` ship
+  calls, and an LLM judge; `eval::run_dir`. Turns with `approvals: approve | deny` answer
+  approval requests of gated tools. The `--llm` template and `examples/llm-agent` ship
   scenarios.
 - Claude on Amazon Bedrock and Google Cloud Vertex AI (`llm.provider: bedrock | vertex`,
   `agent_llm::cloud`): Bedrock's Messages endpoint (`bedrock-mantle`) with a Bedrock API key or

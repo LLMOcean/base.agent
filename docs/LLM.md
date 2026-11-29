@@ -157,6 +157,9 @@ turns:
       judge: States the shipping status from the tool result and invents nothing.
 ```
 
+For approval-gated tools, add `approvals: approve` (or `deny`) to the turn: an eval approver
+answers each request.
+
 `cargo test -p agent --test evals` runs every scenario against the real agent (config, tools,
 policy, runtime) with the scripted mock model: free and deterministic, for CI. `EVAL_LIVE=1`
 runs them against the configured model and grades `judge` rubrics with an LLM
