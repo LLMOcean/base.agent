@@ -1,0 +1,13 @@
+# Eval scenario: `cargo test -p agent --test evals` (mock model), or with EVAL_LIVE=1 and an
+# API key against the real model, graded by `judge`. See agent_llm::eval for all checks.
+name: counts words with the tool
+mock:
+  - tool: word_count
+    input: { text: "one two three" }
+  - text: That's 3 words.
+turns:
+  - user: "How many words are in 'one two three'?"
+    expect:
+      tool_calls: [word_count]
+      contains: ["3"]
+      judge: Says the text has 3 words.

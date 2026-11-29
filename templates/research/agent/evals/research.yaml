@@ -1,0 +1,12 @@
+name: delegates reading and cites sources
+mock:
+  - tool: delegate_researcher
+    input: { task: "Read https://example.org/report and list its main findings." }
+  - text: "Finding: adoption grew 20% (\"grew by 20%\", https://example.org/report)."
+  - text: "Adoption grew 20% according to https://example.org/report."
+turns:
+  - user: What are the main findings of the report at example.org/report?
+    expect:
+      tool_calls: [delegate_researcher]
+      contains: ["https://example.org/report"]
+      judge: Summarizes the findings and links the source; doesn't claim more than the source says.

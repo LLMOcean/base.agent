@@ -1,0 +1,9 @@
+name: bug reports get a ticket line
+mock:
+  - text: '{"label": "bug"}'
+  - text: '{"title": "Login fails with 500", "priority": 2, "component": "login"}'
+turns:
+  - user: "!triage Logging in fails with an error 500 for everyone"
+    expect:
+      contains: ["🐞 Bug", "login"]
+      no_tool_calls: true

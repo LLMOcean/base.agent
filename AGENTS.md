@@ -21,7 +21,7 @@ If this repo is a fork, also read [`agent/README.md`](agent/README.md) for agent
 | Path | Owner | Rule |
 |---|---|---|
 | `crates/**` | Upstream framework | In a **fork**, do not edit. Framework changes go upstream. |
-| `examples/**`, `deploy/**`, `scripts/**`, `.github/**`, `docs/**`, `.agents/**`, `.claude/**` | Upstream | Same as above. |
+| `examples/**`, `deploy/**`, `scripts/**`, `.github/**`, `docs/**`, `templates/**`, `.agents/**`, `.claude/**` | Upstream | Same as above. |
 | `agent/**` | Fork | The agent itself. Agent-specific code goes here only. |
 | `config/agent.yaml`, `agent/README.md` | Fork | Agent config and description. |
 | `config/agent.example.yaml` | Upstream | Reference config; keep in sync with config structs. |

@@ -24,6 +24,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
   `llms.txt`; `docs/benchmarks/assistants.md` + `scripts/assistant-benchmark.sh`.
 - `new-agent.sh` refreshes `config/agent.schema.json`; the template config sets
   `runtime.strict_config: true`.
+- Template gallery: `scripts/new-agent.sh <id> --template llm | support | research | ops |
+  triage` (`templates/`); each with config, prompts/knowledge in `agent/assets/`, `TestAgent`
+  tests and eval scenarios; CI generates and scores every template. The Docker image copies
+  `agent/assets/`.
+- `LlmAgentConfig::resolve_paths` and `agent_llm::project_root` (relative paths in tests and
+  evals); `TestAgent::from_config_file` and evals use them. `${env:NAME:-fallback}` in
+  `http_tools` headers. `MockProvider` reports Claude-API-like capabilities by default.
 - Web tools (`agent_llm::web`, `agent.web`): `web_fetch` with SSRF protection (every resolved
   address and redirect checked, connection pinned to the vetted address, host allow/deny globs,
   size/time limits, HTML → text) and `web_search` via Claude's server-side search

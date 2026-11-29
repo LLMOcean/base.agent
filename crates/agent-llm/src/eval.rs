@@ -319,6 +319,7 @@ pub async fn run_file<E: LlmExtension>(
         user_ids: vec!["@agent:eval".into()],
     };
     let mut agent_config = config.agent;
+    agent_config.resolve_paths(&crate::agent::project_root(config_path));
     configure(&mut agent_config);
     // The eval approver may decide every approval the agent's tool policy can ask for.
     for rule in agent_config.tools.approval.values() {

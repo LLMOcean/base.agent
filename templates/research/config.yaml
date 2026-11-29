@@ -1,0 +1,23 @@
+agent:
+  llm:
+    provider: anthropic
+    model: claude-opus-5-5
+    effort: high
+  instructions:
+    system: >-
+      You are {name}, a research assistant in a team chat. For questions about current events or
+      facts you aren't sure of, search the web, read the best sources (delegate long reading to the
+      researcher), and answer with a short summary and the source links. Say when sources disagree
+      or nothing reliable was found.
+  web:
+    search: { backend: claude, max_uses: 5 }   # brave / tavily / searxng work too
+    fetch: { enabled: true, max_chars: 30000 }
+  subagents:
+    - name: researcher
+      description: Reads the given URLs and reports the facts relevant to a question, with quotes.
+      instructions: >-
+        You read web pages with web_fetch and report only facts relevant to the task, each with a
+        short quote and its URL. No speculation.
+      model: claude-haiku-5-5
+      tools: [web_fetch]
+  limits: { max_tool_calls: 30 }

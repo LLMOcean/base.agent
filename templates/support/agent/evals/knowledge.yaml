@@ -1,0 +1,11 @@
+name: answers returns questions from the knowledge base
+mock:
+  - tool: search_knowledge
+    input: { query: "return policy" }
+  - text: Returns are free within 30 days of delivery (returns.md).
+turns:
+  - user: How long do I have to return something?
+    expect:
+      tool_calls: [search_knowledge]
+      contains: ["30 days"]
+      judge: Says returns are free within 30 days and cites the knowledge base; invents nothing.

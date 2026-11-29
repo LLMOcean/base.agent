@@ -117,8 +117,11 @@ impl MockProvider {
             responder: None,
             requests: Mutex::default(),
             responses: Mutex::default(),
+            // Like the Claude API (structured output, server-side web tools).
             capabilities: ProviderCapabilities {
                 structured_output: true,
+                server_web_search: Some("web_search_20260209"),
+                server_web_fetch: Some("web_fetch_20260209"),
                 ..ProviderCapabilities::default()
             },
             next_call: AtomicU64::new(0),
@@ -508,11 +511,14 @@ impl<E: LlmExtension> TestAgent<E> {
         }
     }
 
-    /// The `agent:` section of a config file (e.g. the fork's `config/agent.yaml`).
+    /// The `agent:` section of a config file (e.g. the fork's `config/agent.yaml`); relative
+    /// paths in it resolve against the project root (the parent of `config/`).
     pub fn from_config_file(path: impl AsRef<std::path::Path>) -> Self {
         let config = agent_runtime::config::load::<LlmAgentConfig<E::Config>>(path.as_ref())
             .unwrap_or_else(|e| panic!("loading {}: {e:#}", path.as_ref().display()));
-        Self::new(config.agent)
+        let mut agent = config.agent;
+        agent.resolve_paths(&crate::agent::project_root(path.as_ref()));
+        Self::new(agent)
     }
 
     /// The model's replies, in order.

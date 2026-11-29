@@ -47,7 +47,7 @@ pub mod web;
 
 pub use agent::{
     CardConfig, Instructions, LlmAgent, LlmAgentBuilder, LlmAgentConfig, LlmExtension, NoExtension,
-    NoExtensionConfig, SkillConfig,
+    NoExtensionConfig, SkillConfig, project_root,
 };
 pub use anthropic::AnthropicClient;
 pub use chat::{ChatOutcome, ChatSink, ChatStop, NullSink, REFUSAL_TEXT, run_chat};

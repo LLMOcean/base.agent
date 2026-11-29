@@ -104,6 +104,46 @@ impl<X: Default> Default for LlmAgentConfig<X> {
     }
 }
 
+impl<X> LlmAgentConfig<X> {
+    /// Make relative paths (instructions file, knowledge folder, relative MCP commands)
+    /// absolute against `root`. The agent resolves them against its working directory (the
+    /// project root); tests and evals run elsewhere and call this with the project root.
+    pub fn resolve_paths(&mut self, root: &std::path::Path) {
+        let fix = |p: &mut PathBuf| {
+            if p.is_relative() {
+                *p = root.join(&*p);
+            }
+        };
+        if let Some(f) = &mut self.instructions.file {
+            fix(f);
+        }
+        if let Some(p) = &mut self.knowledge.path {
+            fix(p);
+        }
+        #[cfg(feature = "mcp")]
+        for server in &mut self.mcp.servers {
+            if let Some(cmd) = &mut server.command
+                && cmd.contains('/')
+                && std::path::Path::new(cmd.as_str()).is_relative()
+            {
+                *cmd = root.join(cmd.as_str()).to_string_lossy().into_owned();
+            }
+        }
+    }
+}
+
+/// The project root for a config file: the parent of a `config/` folder, else its folder.
+pub fn project_root(config_file: &std::path::Path) -> PathBuf {
+    let dir = config_file
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
+    match (dir.file_name(), dir.parent()) {
+        (Some(name), Some(parent)) if name == "config" => parent.to_path_buf(),
+        _ => dir,
+    }
+}
+
 /// The system prompt: `file` wins over `system`; neither = `llm.system_prompt`. Placeholders:
 /// `{name}`, `{agent_id}` (stable values only, so the prompt stays cacheable).
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
