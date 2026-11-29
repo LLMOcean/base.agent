@@ -14,6 +14,7 @@ mod guardrails;
 mod http;
 mod runtime;
 mod tasks;
+pub mod testing;
 
 use std::path::PathBuf;
 use std::sync::Arc;
