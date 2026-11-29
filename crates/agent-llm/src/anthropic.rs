@@ -1,21 +1,15 @@
 //! Claude over the Messages API (raw HTTP: there is no official Rust SDK).
 
-use std::pin::Pin;
-use std::time::Duration;
-
 use async_trait::async_trait;
-use futures_util::{Stream, StreamExt};
 use serde_json::{Value, json};
 
-use crate::sse::{Accumulator, StreamEvent};
-use crate::{LlmConfig, LlmError, LlmProvider, LlmRequest};
+use crate::model::{Message, ModelRequest, Part, ProviderCapabilities, Role};
+use crate::sse::{ANTHROPIC, Accumulator};
+use crate::{EventStream, LlmConfig, LlmError, LlmProvider, http};
 
 const API_VERSION: &str = "2026-10-21";
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
-
-/// Stream of [`StreamEvent`]s; ends after `Done`.
-pub type EventStream = Pin<Box<dyn Stream<Item = Result<StreamEvent, LlmError>> + Send>>;
 
 /// Claude client.
 pub struct AnthropicClient {
@@ -41,13 +35,8 @@ impl AnthropicClient {
             .clone()
             .or_else(|| std::env::var("ANTHROPIC_BASE_URL").ok())
             .unwrap_or_else(|| DEFAULT_BASE_URL.into());
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
-            .read_timeout(Duration::from_secs(cfg.read_timeout_secs.max(1)))
-            .build()
-            .map_err(|e| LlmError::Config(format!("http client: {e}")))?;
         Ok(Self {
-            http,
+            http: http::client(cfg.read_timeout_secs)?,
             url: format!("{}/v1/messages", base.trim_end_matches('/')),
             api_key,
             cfg: cfg.clone(),
@@ -55,125 +44,208 @@ impl AnthropicClient {
     }
 
     /// The request body (exposed for tests).
-    pub fn body(&self, req: &LlmRequest) -> Value {
+    pub fn body(&self, req: &ModelRequest) -> Value {
         let mut body = json!({
-            "model": self.cfg.model,
-            "max_tokens": self.cfg.max_tokens,
+            "model": req.model.as_deref().unwrap_or(&self.cfg.model),
+            "max_tokens": req.max_tokens.unwrap_or(self.cfg.max_tokens),
             "stream": true,
             "system": [{ "type": "text", "text": req.system }],
-            "messages": req.messages,
+            "messages": req.messages.iter().map(wire_message).collect::<Vec<_>>(),
             // Automatic prompt caching: system prompt, tools and history are a stable prefix.
             "cache_control": { "type": "ephemeral" },
         });
         // Thinking is adaptive by default on current models: no `thinking` field.
-        if let Some(effort) = &self.cfg.effort {
-            body["output_config"] = json!({ "effort": effort });
+        let mut output_config = serde_json::Map::new();
+        if let Some(effort) = req.effort.as_ref().or(self.cfg.effort.as_ref()) {
+            output_config.insert("effort".into(), json!(effort));
+        }
+        if let Some(schema) = &req.output_schema {
+            output_config.insert(
+                "format".into(),
+                json!({ "type": "json_schema", "schema": schema }),
+            );
+        }
+        if !output_config.is_empty() {
+            body["output_config"] = Value::Object(output_config);
         }
         if !req.tools.is_empty() {
-            body["tools"] = Value::Array(req.tools.clone());
+            body["tools"] = req
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "input_schema": t.input_schema,
+                        // Inputs stream unvalidated; the tool loop validates them.
+                        "eager_input_streaming": true,
+                    })
+                })
+                .collect();
         }
         if self.cfg.fallbacks {
             body["fallbacks"] = json!("default");
         }
         body
     }
+}
 
-    async fn send(&self, body: &Value) -> Result<reqwest::Response, LlmError> {
-        let mut attempt = 0;
-        loop {
+/// A neutral message in Messages API form. A single text part is sent as a plain string.
+fn wire_message(m: &Message) -> Value {
+    let role = match m.role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    };
+    if let Some(text) = m.as_plain_text() {
+        return json!({ "role": role, "content": text });
+    }
+    let content: Vec<Value> = m
+        .parts
+        .iter()
+        .filter_map(|p| match p {
+            Part::Text(t) => Some(json!({ "type": "text", "text": t })),
+            Part::ToolCall { id, name, input } => {
+                Some(json!({ "type": "tool_use", "id": id, "name": name, "input": input }))
+            }
+            Part::ToolResult {
+                id,
+                content,
+                is_error,
+            } => Some(json!({
+                "type": "tool_result",
+                "tool_use_id": id,
+                "content": content,
+                "is_error": is_error,
+            })),
+            Part::Opaque { provider, block } if provider == ANTHROPIC => Some(block.clone()),
+            Part::Opaque { .. } => None,
+        })
+        .collect();
+    json!({ "role": role, "content": content })
+}
+
+#[async_trait]
+impl LlmProvider for AnthropicClient {
+    fn name(&self) -> &str {
+        ANTHROPIC
+    }
+
+    fn model(&self) -> &str {
+        &self.cfg.model
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            fallbacks: self.cfg.fallbacks,
+            prompt_caching: true,
+            eager_input_streaming: true,
+            structured_output: true,
+        }
+    }
+
+    async fn stream(&self, req: &ModelRequest) -> Result<EventStream, LlmError> {
+        let body = self.body(req);
+        let response = http::send_with_retries(ANTHROPIC, self.cfg.max_retries, || {
             let mut request = self
                 .http
                 .post(&self.url)
                 .header("x-api-key", &self.api_key)
                 .header("anthropic-version", API_VERSION)
-                .json(body);
+                .json(&body);
             if self.cfg.fallbacks {
                 request = request.header("anthropic-beta", FALLBACK_BETA);
             }
-            let result = request.send().await;
-            let retry_after = match &result {
-                Ok(r) if r.status().is_success() => return result.map_err(LlmError::from),
-                Ok(r) if retryable(r.status().as_u16()) => r
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok()),
-                Ok(_) => return Err(api_error(result?).await),
-                Err(e) if e.is_connect() || e.is_timeout() => None,
-                Err(_) => return result.map_err(LlmError::from),
-            };
-            if attempt >= self.cfg.max_retries {
-                return match result {
-                    Ok(r) => Err(api_error(r).await),
-                    Err(e) => Err(e.into()),
-                };
-            }
-            let delay = retry_after
-                .map(Duration::from_secs)
-                .unwrap_or_else(|| Duration::from_millis(500 << attempt))
-                .min(Duration::from_secs(30));
-            tracing::warn!(attempt, ?delay, "Claude API busy or unreachable; retrying");
-            tokio::time::sleep(delay).await;
-            attempt += 1;
-        }
+            request
+        })
+        .await?;
+        Ok(http::event_stream(response, Accumulator::new()))
     }
 }
 
-fn retryable(status: u16) -> bool {
-    matches!(status, 408 | 409 | 429 | 500..=599)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ToolSpec;
 
-async fn api_error(response: reqwest::Response) -> LlmError {
-    let status = response.status().as_u16();
-    let text = response.text().await.unwrap_or_default();
-    let parsed: Value = serde_json::from_str(&text).unwrap_or_default();
-    LlmError::Api {
-        status,
-        kind: parsed["error"]["type"]
-            .as_str()
-            .unwrap_or("unknown")
-            .to_owned(),
-        message: parsed["error"]["message"]
-            .as_str()
-            .unwrap_or(&text)
-            .chars()
-            .take(500)
-            .collect(),
+    fn client() -> AnthropicClient {
+        AnthropicClient::new(&LlmConfig {
+            api_key: Some("k".into()),
+            ..LlmConfig::default()
+        })
+        .unwrap()
     }
-}
 
-#[async_trait]
-impl LlmProvider for AnthropicClient {
-    async fn stream(&self, req: &LlmRequest) -> Result<EventStream, LlmError> {
-        let response = self.send(&self.body(req)).await?;
-        let bytes = response.bytes_stream();
-        let state = (bytes, Accumulator::new(), Vec::<StreamEvent>::new(), false);
-        let stream = futures_util::stream::unfold(
-            state,
-            |(mut bytes, mut acc, mut queue, ended)| async move {
-                loop {
-                    if !queue.is_empty() {
-                        let ev = queue.remove(0);
-                        return Some((Ok(ev), (bytes, acc, queue, ended)));
-                    }
-                    if ended {
-                        return None;
-                    }
-                    match bytes.next().await {
-                        Some(Ok(chunk)) => match acc.feed(&chunk) {
-                            Ok(events) => queue = events,
-                            Err(e) => return Some((Err(e), (bytes, acc, queue, true))),
+    #[test]
+    fn translates_messages_tools_and_structured_output() {
+        let thinking = json!({"type": "thinking", "thinking": "", "signature": "s"});
+        let req = ModelRequest {
+            system: "sys".into(),
+            messages: vec![
+                Message::user("hi"),
+                Message {
+                    role: Role::Assistant,
+                    parts: vec![
+                        Part::Opaque {
+                            provider: "anthropic".into(),
+                            block: thinking.clone(),
                         },
-                        Some(Err(e)) => return Some((Err(e.into()), (bytes, acc, queue, true))),
-                        None if acc.is_done() => return None,
-                        None => {
-                            let e = LlmError::Stream("stream ended before message_stop".into());
-                            return Some((Err(e), (bytes, acc, queue, true)));
-                        }
-                    }
-                }
-            },
+                        Part::Opaque {
+                            provider: "openai".into(),
+                            block: json!({"x": 1}),
+                        },
+                        Part::Text("checking".into()),
+                        Part::ToolCall {
+                            id: "t1".into(),
+                            name: "lookup".into(),
+                            input: json!({"id": 1}),
+                        },
+                    ],
+                },
+                Message {
+                    role: Role::User,
+                    parts: vec![Part::ToolResult {
+                        id: "t1".into(),
+                        content: "ok".into(),
+                        is_error: false,
+                    }],
+                },
+            ],
+            tools: vec![ToolSpec {
+                name: "lookup".into(),
+                description: "d".into(),
+                input_schema: json!({"type": "object"}),
+            }],
+            output_schema: Some(json!({"type": "object"})),
+            model: Some("claude-haiku-5-5".into()),
+            max_tokens: Some(100),
+            effort: Some("low".into()),
+        };
+        let body = client().body(&req);
+        assert_eq!(body["model"], "claude-haiku-5-5");
+        assert_eq!(body["max_tokens"], 100);
+        assert_eq!(
+            body["output_config"],
+            json!({"effort": "low", "format": {"type": "json_schema", "schema": {"type": "object"}}})
         );
-        Ok(Box::pin(stream))
+        assert_eq!(
+            body["messages"][0],
+            json!({"role": "user", "content": "hi"})
+        );
+        assert_eq!(
+            body["messages"][1]["content"],
+            json!([
+                thinking,
+                {"type": "text", "text": "checking"},
+                {"type": "tool_use", "id": "t1", "name": "lookup", "input": {"id": 1}},
+            ]),
+            "Claude blocks echoed verbatim, other providers' blocks dropped"
+        );
+        assert_eq!(
+            body["messages"][2]["content"],
+            json!([{"type": "tool_result", "tool_use_id": "t1", "content": "ok", "is_error": false}])
+        );
+        assert_eq!(body["tools"][0]["eager_input_streaming"], true);
+        assert_eq!(body["fallbacks"], "default");
+        assert!(body.get("thinking").is_none() && body.get("temperature").is_none());
     }
 }

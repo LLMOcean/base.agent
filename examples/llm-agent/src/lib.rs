@@ -1,5 +1,6 @@
-//! Example LLM agent: Claude answers DMs, mentions, `!ask …` and `chat` tasks from other agents,
-//! with tools from MCP servers. Replies stream into the chat by editing one message.
+//! Example LLM agent: a model (Claude by default, or any OpenAI-compatible server) answers DMs,
+//! mentions, `!ask …` and `chat` tasks from other agents, with tools from MCP servers. Replies
+//! stream into the chat by editing one message.
 //!
 //! Config (`agent:` section):
 //!
@@ -15,12 +16,12 @@
 //!         command: target/debug/mcp-demo-server
 //! ```
 //!
-//! API key: `ANTHROPIC_API_KEY` (or `BASE_AGENT__AGENT__LLM__API_KEY`).
-
-use std::sync::Arc;
+//! API key: `ANTHROPIC_API_KEY` (or `BASE_AGENT__AGENT__LLM__API_KEY`). For OpenAI-compatible
+//! servers set `llm.provider: openai`, `llm.model` and `llm.base_url` (or `OPENAI_BASE_URL`);
+//! `OPENAI_API_KEY` is optional for local servers like Ollama.
 
 use agent_core::prelude::*;
-use agent_llm::{AnthropicClient, LlmConfig, LlmHandler, ToolSet};
+use agent_llm::{LlmConfig, LlmHandler, ToolSet};
 use agent_mcp::{McpConfig, McpTools};
 use serde::Deserialize;
 
@@ -43,8 +44,10 @@ impl Agent for LlmAgent {
     type Config = LlmAgentConfig;
 
     async fn init(config: LlmAgentConfig, _ctx: &InitContext) -> Result<Self> {
-        let provider =
-            AnthropicClient::new(&config.llm).map_err(|e| Error::Config(e.to_string()))?;
+        let provider = config
+            .llm
+            .build_provider()
+            .map_err(|e| Error::Config(e.to_string()))?;
         let mcp = McpTools::connect(&config.mcp)
             .await
             .map_err(|e| Error::Config(e.to_string()))?;
@@ -52,14 +55,14 @@ impl Agent for LlmAgent {
         tools.extend(mcp.tools());
         let names = tools.names().into_iter().map(str::to_owned).collect();
         Ok(Self {
-            handler: LlmHandler::new(Arc::new(provider), tools, &config.llm),
+            handler: LlmHandler::new(provider, tools, &config.llm),
             tools: names,
             _mcp: mcp,
         })
     }
 
     fn card(&self) -> AgentCard {
-        let mut description = "Answers questions with Claude.".to_owned();
+        let mut description = "Answers questions with an LLM.".to_owned();
         if !self.tools.is_empty() {
             description.push_str(&format!(" Tools: {}.", self.tools.join(", ")));
         }

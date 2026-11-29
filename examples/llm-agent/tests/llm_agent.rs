@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::prelude::*;
-use agent_llm::{LlmConfig, REFUSAL_TEXT};
+use agent_llm::{LlmConfig, REFUSAL_TEXT, ToolContext};
 use agent_mcp::{McpConfig, McpServerConfig, McpTools};
 use agent_runtime::Settings;
 use channel_cli::{MemoryChannel, MemoryHandle};
@@ -30,7 +30,7 @@ fn demo_server() -> McpConfig {
     }
 }
 
-fn config(mock: &MockClaude) -> LlmAgentConfig {
+fn config(mock: &MockServer) -> LlmAgentConfig {
     LlmAgentConfig {
         llm: LlmConfig {
             api_key: Some("test-key".into()),
@@ -129,15 +129,19 @@ async fn mcp_demo_server_tools_work() {
         .find(|t| t.name() == "demo__lookup_order")
         .unwrap();
     assert_eq!(lookup.input_schema()["required"], json!(["order_id"]));
-    let out = lookup.call(json!({"order_id": "4711"})).await;
+    let out = lookup
+        .call(json!({"order_id": "4711"}), &ToolContext::detached())
+        .await;
     assert!(!out.is_error && out.text.contains("shipped"), "{out:?}");
-    let missing = lookup.call(json!({"order_id": "999"})).await;
+    let missing = lookup
+        .call(json!({"order_id": "999"}), &ToolContext::detached())
+        .await;
     assert!(missing.is_error, "{missing:?}");
 }
 
 #[tokio::test]
 async fn streams_answer_using_an_mcp_tool_and_remembers_it() {
-    let mock = MockClaude::start(vec![
+    let mock = MockServer::anthropic(vec![
         // 1st request: say something, then call the MCP tool (input split across deltas).
         response(
             vec![
@@ -270,7 +274,7 @@ async fn streams_answer_using_an_mcp_tool_and_remembers_it() {
 
 #[tokio::test]
 async fn invalid_tool_input_goes_back_as_an_error_result() {
-    let mock = MockClaude::start(vec![
+    let mock = MockServer::anthropic(vec![
         response(
             vec![tool_use(
                 0,
@@ -318,7 +322,7 @@ async fn invalid_tool_input_goes_back_as_an_error_result() {
 
 #[tokio::test]
 async fn refusal_and_truncation_never_run_tools() {
-    let mock = MockClaude::start(vec![
+    let mock = MockServer::anthropic(vec![
         response(
             vec![
                 text(0, &["partial secret"]),
@@ -361,7 +365,7 @@ async fn retries_overload_and_reports_hard_errors() {
     let overloaded =
         json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}});
     let bad = json!({"type":"error","error":{"type":"invalid_request_error","message":"bad"}});
-    let mock = MockClaude::start(vec![
+    let mock = MockServer::anthropic(vec![
         Scripted::Error(529, overloaded),
         answer(&["Worked on retry."]),
         Scripted::Error(400, bad),
@@ -381,7 +385,7 @@ async fn retries_overload_and_reports_hard_errors() {
 
 #[tokio::test]
 async fn answers_chat_tasks_from_other_agents() {
-    let mock = MockClaude::start(vec![answer(&["42."])]).await;
+    let mock = MockServer::anthropic(vec![answer(&["42."])]).await;
     let mut t = start_agent(config(&mock), true);
     let task = AgentMessage::Task(TaskRequest {
         task_id: "t1".into(),
@@ -415,3 +419,64 @@ async fn answers_chat_tasks_from_other_agents() {
 /// Messages API access is required here; the value is only read in this test.
 #[allow(dead_code)]
 fn _unused(_: Value) {}
+
+#[tokio::test]
+async fn openai_compatible_provider_streams_and_runs_the_mcp_tool() {
+    use agent_llm::ProviderKind;
+    use agent_llm::testing::openai;
+
+    let mock = MockServer::openai(vec![
+        openai::response(
+            vec![
+                openai::text(&["Checking."]),
+                openai::tool_call(
+                    0,
+                    "call_1",
+                    "demo__lookup_order",
+                    &["{\"order_id\"", ": \"4711\"}"],
+                ),
+            ],
+            "tool_calls",
+        ),
+        openai::answer(&["Order 4711 ", "has shipped."]),
+    ])
+    .await;
+    let mut cfg = config(&mock);
+    cfg.llm.provider = ProviderKind::Openai;
+    cfg.llm.model = "llama-test".into();
+    let mut t = start_agent(cfg, true);
+
+    t.h.inject(dm("m1", "Where is order 4711?")).await;
+    assert_eq!(t.next().await.content.text, "Checking.");
+    t.wait_final("Checking.\n\nOrder 4711 has shipped.").await;
+
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].headers["authorization"], "Bearer test-key");
+    let b0 = &reqs[0].body;
+    assert_eq!(b0["model"], "llama-test");
+    assert_eq!(b0["stream"], true);
+    assert!(
+        b0["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("You are Helper")
+    );
+    assert_eq!(b0["messages"][0]["role"], "system");
+    assert_eq!(b0["tools"][0]["type"], "function");
+    assert!(b0.get("output_config").is_none() && b0.get("fallbacks").is_none());
+    let m1 = reqs[1].body["messages"].as_array().unwrap();
+    assert_eq!(m1[2]["role"], "assistant");
+    assert_eq!(m1[2]["content"], "Checking.");
+    assert_eq!(
+        m1[2]["tool_calls"][0]["function"]["arguments"],
+        "{\"order_id\":\"4711\"}"
+    );
+    assert_eq!(m1[3]["role"], "tool");
+    assert_eq!(m1[3]["tool_call_id"], "call_1");
+    assert!(
+        m1[3]["content"].as_str().unwrap().contains("shipped"),
+        "real MCP result"
+    );
+    t.stop().await;
+}

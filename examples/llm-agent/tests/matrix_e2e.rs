@@ -27,7 +27,6 @@ use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::events::room::message::{
     MessageType, OriginalSyncRoomMessageEvent, Relation, RoomMessageEventContent,
 };
-use tokio_util::sync::CancellationToken;
 
 const AGENT: &str = "@e2e-llm:localhost";
 
@@ -46,7 +45,7 @@ fn body(msgtype: &MessageType) -> Option<String> {
 #[ignore = "needs the dev stack: ./deploy/dev.sh up"]
 async fn llm_reply_streams_into_matrix_via_edits() {
     let homeserver = env("E2E_HOMESERVER", "http://localhost:8018");
-    let mock = MockClaude::start(vec![
+    let mock = MockServer::anthropic(vec![
         response(
             vec![
                 thinking(0),
@@ -105,13 +104,18 @@ async fn llm_reply_streams_into_matrix_via_edits() {
         name: "Helper".into(),
         user_ids: vec![],
     };
-    let stop = CancellationToken::new();
-    let token = stop.clone();
-    let agent = tokio::spawn(async move {
-        agent_runtime::run_with::<LlmAgent>(identity, cfg, channels, Settings::default(), token)
-            .await
-            .unwrap();
-    });
+    // Returns once the agent is ready: messages sent earlier would be (correctly) ignored.
+    let running = agent_runtime::testing::start_ready::<LlmAgent>(
+        identity,
+        cfg,
+        channels,
+        Settings::default(),
+        Duration::from_secs(90),
+    )
+    .await
+    .unwrap();
+    let stop = running.stop.clone();
+    let agent = tokio::spawn(async move { running.task.await.unwrap().unwrap() });
 
     // Alice: tracks the latest content of the agent's message (original or m.replace).
     let alice = matrix_sdk::Client::builder()

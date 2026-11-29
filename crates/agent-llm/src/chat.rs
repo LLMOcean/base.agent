@@ -1,19 +1,19 @@
 //! The tool loop: stream a response, run requested tools, repeat until the model is done.
 //!
 //! History handling follows the API's rules for thinking models: within one loop the message
-//! list is append-only and assistant content is echoed back unchanged (thinking blocks and
-//! signatures included); earlier conversation turns are plain text.
+//! list is append-only and assistant content is echoed back unchanged (opaque provider blocks
+//! included); earlier conversation turns are plain text.
 
 use std::time::Instant;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::sse::{StreamEvent, Turn};
-use crate::tools::{ToolOutput, ToolSet, validate};
-use crate::{LlmError, LlmProvider, LlmRequest};
+use crate::model::{Message, ModelRequest, Part, Response, Role, StopReason, StreamEvent, Usage};
+use crate::tools::{ToolContext, ToolOutput, ToolSet, validate};
+use crate::{LlmError, LlmProvider};
 
 /// How a chat ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,12 @@ pub struct ChatOutcome {
     pub text: String,
     pub stop: ChatStop,
     pub rounds: u32,
+    /// Summed over all rounds.
+    pub usage: Usage,
+    /// Model of the last response.
+    pub model: String,
+    /// Names of the tools called, in order.
+    pub tool_calls: Vec<String>,
 }
 
 /// Receives progress while the model works. Default methods ignore it.
@@ -59,114 +65,140 @@ fn join(a: &str, b: &str) -> String {
     }
 }
 
-/// Run the conversation `messages` (Anthropic message format, last one from the user).
+fn ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Run `request` (its last message from the user) with `tools`, for up to `max_rounds` model
+/// calls. `request.tools` is replaced by the tool set's specs.
 pub async fn run_chat(
     provider: &dyn LlmProvider,
     tools: &ToolSet,
-    system: &str,
-    mut messages: Vec<Value>,
+    ctx: &ToolContext,
+    mut request: ModelRequest,
     max_rounds: u32,
     sink: &mut dyn ChatSink,
 ) -> Result<ChatOutcome, LlmError> {
-    let definitions = tools.definitions();
-    let mut shown = String::new(); // text of finished rounds
+    request.tools = tools.specs();
+    let mut outcome = ChatOutcome {
+        text: String::new(), // text of finished rounds
+        stop: ChatStop::Completed,
+        rounds: 0,
+        usage: Usage::default(),
+        model: String::new(),
+        tool_calls: Vec::new(),
+    };
     for round in 1..=max_rounds.max(1) {
-        let request = LlmRequest {
-            system: system.to_owned(),
-            messages: messages.clone(),
-            tools: definitions.clone(),
-        };
-        let started = Instant::now();
-        let mut stream = provider.stream(&request).await?;
-        let mut current = String::new();
-        let mut turn: Option<Turn> = None;
-        while let Some(event) = stream.next().await {
-            match event? {
-                StreamEvent::TextDelta(t) => {
-                    current.push_str(&t);
-                    sink.update(&join(&shown, &current)).await;
-                }
-                StreamEvent::FallbackBoundary => tracing::info!("refusal fallback took over"),
-                StreamEvent::Done(t) => turn = Some(t),
-            }
-        }
-        let turn = turn.ok_or_else(|| LlmError::Stream("no response".into()))?;
-        tracing::info!(
-            round,
-            model = %turn.model,
-            stop_reason = turn.stop_reason.as_deref().unwrap_or("none"),
-            input_tokens = turn.usage["input_tokens"].as_u64(),
-            output_tokens = turn.usage["output_tokens"].as_u64(),
-            cache_read = turn.usage["cache_read_input_tokens"].as_u64(),
-            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "llm response"
-        );
+        outcome.rounds = round;
+        let response = stream_round(provider, &request, &outcome.text, sink).await?;
+        outcome.usage += response.usage;
+        outcome.model.clone_from(&response.model);
+        let shown = &outcome.text;
 
-        match turn.stop_reason.as_deref() {
-            Some("refusal") => {
+        match response.stop {
+            StopReason::Refusal => {
                 // A refusal can cut output (and tool inputs) off: discard it, run nothing.
-                return Ok(ChatOutcome {
-                    text: REFUSAL_TEXT.into(),
-                    stop: ChatStop::Refused,
-                    rounds: round,
-                });
+                outcome.text = REFUSAL_TEXT.into();
+                outcome.stop = ChatStop::Refused;
+                return Ok(outcome);
             }
-            Some("max_tokens") => {
+            StopReason::MaxTokens => {
                 // Truncated tool inputs often still parse: never run this turn's tools.
-                return Ok(ChatOutcome {
-                    text: join(&join(&shown, &turn.text()), "_(response truncated)_"),
-                    stop: ChatStop::Truncated,
-                    rounds: round,
-                });
+                outcome.text = join(&join(shown, &response.text()), "_(response truncated)_");
+                outcome.stop = ChatStop::Truncated;
+                return Ok(outcome);
             }
-            Some("tool_use") if !turn.tool_calls().is_empty() => {
-                shown = join(&shown, &turn.text());
-                let names: Vec<&str> = turn
+            StopReason::ToolUse if !response.tool_calls().is_empty() => {
+                outcome.text = join(shown, &response.text());
+                let names: Vec<String> = response
                     .tool_calls()
                     .iter()
-                    .filter_map(|c| c["name"].as_str())
+                    .map(|(_, name, _)| (*name).to_owned())
                     .collect();
-                sink.status(&shown, Some(&format!("🔧 using {}…", names.join(", "))))
-                    .await;
-                messages.push(json!({ "role": "assistant", "content": turn.echo_content() }));
-                // Run in parallel; all results go back in one user message.
-                let results = join_all(
-                    turn.tool_calls()
-                        .into_iter()
-                        .map(|call| run_tool(tools, call, &turn)),
+                sink.status(
+                    &outcome.text,
+                    Some(&format!("🔧 using {}…", names.join(", "))),
                 )
                 .await;
-                messages.push(json!({ "role": "user", "content": results }));
-                sink.status(&shown, None).await;
+                outcome.tool_calls.extend(names);
+                // Run in parallel; all results go back in one user message.
+                let results = join_all(
+                    response
+                        .tool_calls()
+                        .into_iter()
+                        .map(|(id, name, input)| run_tool(tools, ctx, &response, id, name, input)),
+                )
+                .await;
+                request.messages.push(response.message);
+                request.messages.push(Message {
+                    role: Role::User,
+                    parts: results,
+                });
+                sink.status(&outcome.text, None).await;
             }
             _ => {
-                return Ok(ChatOutcome {
-                    text: join(&shown, &turn.text()),
-                    stop: ChatStop::Completed,
-                    rounds: round,
-                });
+                outcome.text = join(shown, &response.text());
+                return Ok(outcome);
             }
         }
     }
-    Ok(ChatOutcome {
-        text: join(
-            &shown,
-            &format!("_(stopped after {max_rounds} tool rounds)_"),
-        ),
-        stop: ChatStop::ToolLimit,
-        rounds: max_rounds,
-    })
+    outcome.text = join(
+        &outcome.text,
+        &format!("_(stopped after {max_rounds} tool rounds)_"),
+    );
+    outcome.stop = ChatStop::ToolLimit;
+    Ok(outcome)
 }
 
-async fn run_tool(tools: &ToolSet, call: &Value, turn: &Turn) -> Value {
-    let id = call["id"].as_str().unwrap_or_default();
-    let name = call["name"].as_str().unwrap_or_default();
+/// One model call, streaming text to the sink.
+async fn stream_round(
+    provider: &dyn LlmProvider,
+    request: &ModelRequest,
+    shown: &str,
+    sink: &mut dyn ChatSink,
+) -> Result<Response, LlmError> {
     let started = Instant::now();
-    let output = if let Some(raw) = turn.invalid_tool_inputs.get(id) {
+    let mut stream = provider.stream(request).await?;
+    let mut current = String::new();
+    let mut done = None;
+    while let Some(event) = stream.next().await {
+        match event? {
+            StreamEvent::TextDelta(t) => {
+                current.push_str(&t);
+                sink.update(&join(shown, &current)).await;
+            }
+            StreamEvent::Notice(notice) => tracing::info!(provider = provider.name(), notice),
+            StreamEvent::Done(r) => done = Some(r),
+        }
+    }
+    let response = done.ok_or_else(|| LlmError::Stream("no response".into()))?;
+    tracing::info!(
+        provider = provider.name(),
+        model = %response.model,
+        stop_reason = ?response.stop,
+        input_tokens = response.usage.input_tokens,
+        output_tokens = response.usage.output_tokens,
+        cache_read = response.usage.cache_read_tokens,
+        elapsed_ms = ms(started),
+        "llm response"
+    );
+    Ok(response)
+}
+
+async fn run_tool(
+    tools: &ToolSet,
+    ctx: &ToolContext,
+    response: &Response,
+    id: &str,
+    name: &str,
+    input: &serde_json::Value,
+) -> Part {
+    let started = Instant::now();
+    let output = if let Some(raw) = response.invalid_tool_inputs.get(id) {
         ToolOutput::error(json!({ "INVALID_JSON": raw }).to_string())
     } else if let Some(tool) = tools.get(name) {
-        match validate(&tool.input_schema(), &call["input"]) {
-            Ok(()) => tool.call(call["input"].clone()).await,
+        match validate(&tool.input_schema(), input) {
+            Ok(()) => tool.call(input.clone(), ctx).await,
             Err(problem) => ToolOutput::error(format!("invalid input: {problem}")),
         }
     } else {
@@ -176,13 +208,138 @@ async fn run_tool(tools: &ToolSet, call: &Value, turn: &Turn) -> Value {
     tracing::info!(
         tool = name,
         is_error = output.is_error,
-        elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        elapsed_ms = ms(started),
         "tool call"
     );
-    json!({
-        "type": "tool_result",
-        "tool_use_id": id,
-        "content": output.text,
-        "is_error": output.is_error,
-    })
+    Part::ToolResult {
+        id: id.to_owned(),
+        content: output.text,
+        is_error: output.is_error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{MockProvider, MockReply};
+    use crate::tool;
+    use serde::Deserialize;
+    use serde_json::json;
+
+    #[derive(Deserialize, schemars::JsonSchema)]
+    struct Echo {
+        text: String,
+    }
+
+    fn tools() -> ToolSet {
+        let mut set = ToolSet::new();
+        set.add(tool("echo", "Echo text.", |a: Echo, ctx: ToolContext| async move {
+            format!("{} (for {})", a.text, ctx.sender.id)
+        }));
+        set
+    }
+
+    fn request(text: &str) -> ModelRequest {
+        ModelRequest {
+            system: "sys".into(),
+            messages: vec![Message::user(text)],
+            ..ModelRequest::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn runs_tools_and_feeds_results_back() {
+        let mock = MockProvider::new([
+            MockReply::text("Checking.").with_tool("echo", json!({"text": "hi"})),
+            MockReply::text("Done."),
+        ]);
+        let out = run_chat(
+            &mock,
+            &tools(),
+            &ToolContext::detached(),
+            request("go"),
+            5,
+            &mut NullSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.text, "Checking.\n\nDone.");
+        assert_eq!(out.stop, ChatStop::Completed);
+        assert_eq!(out.rounds, 2);
+        assert_eq!(out.tool_calls, ["echo"]);
+        assert_eq!(out.usage.output_tokens, 20, "summed over rounds");
+        let reqs = mock.requests();
+        assert_eq!(reqs[0].tools[0].name, "echo");
+        let second = &reqs[1].messages;
+        assert_eq!(
+            second.len(),
+            3,
+            "append-only: user, assistant echo, tool results"
+        );
+        assert_eq!(second[0], Message::user("go"));
+        assert_eq!(
+            second[2].parts,
+            vec![Part::ToolResult {
+                id: "call_0".into(),
+                content: "hi (for local)".into(),
+                is_error: false
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn refusal_and_truncation_never_run_tools() {
+        for (reply, stop) in [
+            (MockReply::refusal(), ChatStop::Refused),
+            (
+                MockReply::text("par")
+                    .with_tool("echo", json!({"text": "x"}))
+                    .truncated(),
+                ChatStop::Truncated,
+            ),
+        ] {
+            let mock = MockProvider::new([reply]);
+            let out = run_chat(
+                &mock,
+                &tools(),
+                &ToolContext::detached(),
+                request("go"),
+                5,
+                &mut NullSink,
+            )
+            .await
+            .unwrap();
+            assert_eq!(out.stop, stop);
+            assert!(out.tool_calls.is_empty());
+            assert_eq!(mock.requests().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn bad_input_unknown_tools_and_round_limit() {
+        let mock = MockProvider::new([
+            MockReply::tool("echo", json!({"text": 5})),
+            MockReply::tool("nope", json!({})),
+            MockReply::tool("echo", json!({"text": "x"})),
+        ]);
+        let out = run_chat(
+            &mock,
+            &tools(),
+            &ToolContext::detached(),
+            request("go"),
+            3,
+            &mut NullSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.stop, ChatStop::ToolLimit);
+        let reqs = mock.requests();
+        let result = |i: usize| reqs[i].messages.last().unwrap().parts[0].clone();
+        assert!(
+            matches!(result(1), Part::ToolResult { is_error: true, content, .. } if content.contains("must be of type string"))
+        );
+        assert!(
+            matches!(result(2), Part::ToolResult { is_error: true, content, .. } if content.contains("unknown tool"))
+        );
+    }
 }

@@ -90,6 +90,8 @@ cargo run -p agent -- --channel cli            # chat with the agent locally
 docker build -f deploy/Dockerfile -t my-agent .  # agent image
 cargo test -p agent-runtime --test matrix_e2e -- --ignored   # E2EE test against the dev stack
 cargo test -p llm-agent --test matrix_e2e -- --ignored        # LLM streaming on Matrix (mock Claude)
+OPENAI_BASE_URL=http://localhost:11434/v1 LLM_MODEL=qwen3 \
+  cargo test -p llm-agent --test live_openai -- --ignored     # real local model (Ollama), optional
 ./deploy/dev.sh mattermost                     # + Mattermost (:8065) with bot tokens
 cargo test -p agent-runtime --test channels_e2e -- --ignored  # NATS, Mattermost, all three at once
 ```
@@ -114,11 +116,15 @@ All of fmt, clippy and tests must pass before a change is considered done.
 - **Use another agent (fork):** `ctx.find_peer("<skill>")`, then `ctx.request(&peer.user_id,
   skill, input, timeout)`. A `Failed` status is a normal result, not an error.
 - **LLM agent (fork):** depend on `agent-llm` (+ `agent-mcp` for MCP tools), embed `LlmConfig` /
-  `McpConfig` in your `Agent::Config`, register `LlmHandler` as mention/command/task route. See
-  `examples/llm-agent`. Claude via raw HTTP (no official Rust SDK): default model
-  `claude-opus-5-5`, effort set explicitly, server-side refusal fallbacks on, streaming on, no
-  `temperature`/`thinking` fields, tool inputs validated before running. Tests use the mock API
-  in `examples/llm-agent/tests/common`; never call the real API from `cargo test`.
+  `McpConfig` in your `Agent::Config`, build the provider with `config.llm.build_provider()`
+  (`llm.provider: anthropic | openai`), register `LlmHandler` as mention/command/task route. See
+  `examples/llm-agent`. Own tools: `agent_llm::tool(name, desc, |args: T, ctx| async {..})` with
+  `T: Deserialize + JsonSchema`. Workflow steps in handlers: `Llm::{ask, extract, classify}`.
+  Code talks to providers only through the neutral `agent_llm::model` types. Claude via raw HTTP
+  (no official Rust SDK): default model `claude-opus-5-5`, effort set explicitly, server-side
+  refusal fallbacks on, streaming on, no `temperature`/`thinking` fields, tool inputs validated
+  before running. Tests use `agent_llm::testing` (`MockProvider`, `MockServer`, feature
+  `testing`); never call a real model API from `cargo test`.
 - **Access & approvals:** prefer config (`access:`) over code; in code use
   `Router::restrict`, `restrict_skill`, `require_approval` (config overrides) and
   `ctx.has_role(..)`. Never bypass the router's checks by calling handlers directly. Approvals

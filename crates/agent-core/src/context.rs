@@ -91,12 +91,12 @@ impl TurnContext {
 
     /// Agents discoverable on the channel this message arrived on.
     pub async fn peers(&self) -> Result<Vec<PeerAgent>> {
-        self.channel.peers().await
+        self.peer_client().peers().await
     }
 
     /// The first discoverable agent offering `skill`.
     pub async fn find_peer(&self, skill: &str) -> Result<Option<PeerAgent>> {
-        Ok(self.peers().await?.into_iter().find(|p| p.has_skill(skill)))
+        self.peer_client().find_peer(skill).await
     }
 
     /// Ask `peer` (a user ID on this channel) to run `skill` with `input`; waits for the result.
@@ -109,13 +109,18 @@ impl TurnContext {
         input: serde_json::Value,
         timeout: Duration,
     ) -> Result<TaskStatus> {
-        let tasks = self
-            .tasks
-            .as_ref()
-            .ok_or_else(|| Error::handler("tasks are not available in this context"))?;
-        tasks
-            .request(&self.channel.id(), peer, skill, input, timeout)
+        self.peer_client()
+            .request(peer, skill, input, timeout)
             .await
+    }
+
+    /// A cloneable handle for peer discovery and tasks on this message's channel, for code that
+    /// outlives the borrow of the context (e.g. LLM tools). It cannot send chat messages.
+    pub fn peer_client(&self) -> PeerClient {
+        PeerClient {
+            channel: self.channel.clone(),
+            tasks: self.tasks.clone(),
+        }
     }
 
     /// Attach the conversation's recent history (set by the runtime).
@@ -178,5 +183,41 @@ impl TurnContext {
     /// Toggle the typing indicator in the message's conversation.
     pub async fn typing(&self, msg: &Envelope, on: bool) -> Result<()> {
         self.channel.typing(&msg.conversation, on).await
+    }
+}
+
+/// Peer discovery and agent-to-agent tasks on one channel (see [`TurnContext::peer_client`]).
+#[derive(Clone)]
+pub struct PeerClient {
+    channel: Arc<dyn ChannelAdapter>,
+    tasks: Option<Arc<dyn TaskClient>>,
+}
+
+impl PeerClient {
+    /// Agents discoverable on the channel.
+    pub async fn peers(&self) -> Result<Vec<PeerAgent>> {
+        self.channel.peers().await
+    }
+
+    /// The first discoverable agent offering `skill`.
+    pub async fn find_peer(&self, skill: &str) -> Result<Option<PeerAgent>> {
+        Ok(self.peers().await?.into_iter().find(|p| p.has_skill(skill)))
+    }
+
+    /// Ask `peer` to run `skill`; see [`TurnContext::request`].
+    pub async fn request(
+        &self,
+        peer: &str,
+        skill: &str,
+        input: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<TaskStatus> {
+        let tasks = self
+            .tasks
+            .as_ref()
+            .ok_or_else(|| Error::handler("tasks are not available in this context"))?;
+        tasks
+            .request(&self.channel.id(), peer, skill, input, timeout)
+            .await
     }
 }

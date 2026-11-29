@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
 
-use agent_llm::{Tool, ToolOutput};
+use agent_llm::{Tool, ToolContext, ToolOutput};
 use async_trait::async_trait;
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
@@ -174,7 +174,7 @@ impl Tool for McpTool {
         self.schema.clone()
     }
 
-    async fn call(&self, input: Value) -> ToolOutput {
+    async fn call(&self, input: Value, _ctx: &ToolContext) -> ToolOutput {
         let mut params = CallToolRequestParams::new(self.remote_name.clone());
         if let Value::Object(args) = input {
             params = params.with_arguments(args);

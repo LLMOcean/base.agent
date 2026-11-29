@@ -1,28 +1,48 @@
 use std::fmt;
+use std::sync::Arc;
 
 use serde::Deserialize;
+
+use crate::{AnthropicClient, LlmError, LlmProvider, OpenAiClient};
+
+/// Default Claude model.
+pub(crate) const DEFAULT_MODEL: &str = "claude-opus-5-5";
+
+/// Which API to talk to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    /// Claude Messages API (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`).
+    #[default]
+    Anthropic,
+    /// OpenAI Chat Completions or a compatible server (`OPENAI_API_KEY`, `OPENAI_BASE_URL`):
+    /// OpenAI, Ollama (`http://localhost:11434/v1`), vLLM, LM Studio, OpenRouter, ...
+    Openai,
+}
 
 /// LLM settings. Embed this in your agent's config (e.g. `agent.llm`).
 ///
 /// The API key comes from `api_key` (set it via env, e.g. `BASE_AGENT__AGENT__LLM__API_KEY`) or
-/// the standard `ANTHROPIC_API_KEY`. `Debug` redacts it.
+/// the provider's standard variable. `Debug` redacts it.
 #[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct LlmConfig {
-    /// Model ID. Default: `claude-opus-5-5`.
+    pub provider: ProviderKind,
+    /// Model ID. Default: `claude-opus-5-5` (set it explicitly for `openai`).
     pub model: String,
     pub api_key: Option<String>,
-    /// API base URL (or `ANTHROPIC_BASE_URL`). Default: `https://api.anthropic.com`.
+    /// API base URL. Defaults: `https://api.anthropic.com`, `https://api.openai.com/v1`.
     pub base_url: Option<String>,
     /// Output cap per response. Streaming requests can afford a high value.
     pub max_tokens: u32,
-    /// `output_config.effort`: `low`, `medium`, `high`, `xhigh`, `max`. `claude-opus-5-5`
-    /// defaults to `medium`; set explicitly so behavior doesn't change with the model.
+    /// Claude `output_config.effort`: `low`, `medium`, `high`, `xhigh`, `max`. `claude-opus-5-5`
+    /// defaults to `medium`; set explicitly so behavior doesn't change with the model. Ignored
+    /// by `openai` (see `openai.reasoning_effort`).
     pub effort: Option<String>,
     /// System prompt. `{name}` is replaced with the agent's display name.
     pub system_prompt: String,
-    /// Server-side refusal fallbacks (`fallbacks: "default"`). Supported on current Opus,
-    /// Sonnet 5.5 and Fable models on the Claude API; turn off for other models/platforms.
+    /// Claude server-side refusal fallbacks (`fallbacks: "default"`). Supported on current
+    /// Opus, Sonnet 5.5 and Fable models on the Claude API; turn off for other models.
     pub fallbacks: bool,
     /// Maximum tool-use round trips per message.
     pub max_tool_rounds: u32,
@@ -30,14 +50,42 @@ pub struct LlmConfig {
     pub stream_edit_interval_ms: u64,
     /// Retries for rate limits / overload / 5xx before the response starts.
     pub max_retries: u32,
-    /// Fail if the stream is silent this long (the API sends pings while working).
+    /// Fail if the stream is silent this long.
     pub read_timeout_secs: u64,
+    /// Options for `provider: openai`.
+    pub openai: OpenAiOptions,
+}
+
+/// Options for OpenAI-compatible servers.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct OpenAiOptions {
+    /// `reasoning_effort` for reasoning models (`low`, `medium`, `high`); unset = not sent
+    /// (other models reject it).
+    pub reasoning_effort: Option<String>,
+    /// Name of the output-limit field: `max_completion_tokens` (OpenAI) or `max_tokens`
+    /// (older servers).
+    pub max_tokens_field: String,
+    /// The server supports `response_format: json_schema` (OpenAI, recent Ollama/vLLM). Off:
+    /// structured output is requested in the prompt and validated locally.
+    pub structured_output: bool,
+}
+
+impl Default for OpenAiOptions {
+    fn default() -> Self {
+        Self {
+            reasoning_effort: None,
+            max_tokens_field: "max_completion_tokens".into(),
+            structured_output: true,
+        }
+    }
 }
 
 impl Default for LlmConfig {
     fn default() -> Self {
         Self {
-            model: "claude-opus-5-5".into(),
+            provider: ProviderKind::Anthropic,
+            model: DEFAULT_MODEL.into(),
             api_key: None,
             base_url: None,
             max_tokens: 64_000,
@@ -50,13 +98,25 @@ impl Default for LlmConfig {
             stream_edit_interval_ms: 1_500,
             max_retries: 2,
             read_timeout_secs: 180,
+            openai: OpenAiOptions::default(),
         }
+    }
+}
+
+impl LlmConfig {
+    /// Build the configured provider.
+    pub fn build_provider(&self) -> Result<Arc<dyn LlmProvider>, LlmError> {
+        Ok(match self.provider {
+            ProviderKind::Anthropic => Arc::new(AnthropicClient::new(self)?),
+            ProviderKind::Openai => Arc::new(OpenAiClient::new(self)?),
+        })
     }
 }
 
 impl fmt::Debug for LlmConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LlmConfig")
+            .field("provider", &self.provider)
             .field("model", &self.model)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("base_url", &self.base_url)

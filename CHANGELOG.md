@@ -5,6 +5,45 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
 ## [Unreleased]
 
+### Added
+- `agent-llm`: provider-neutral model layer (`agent_llm::model`: `Message`/`Part`,
+  `ModelRequest`, `Response`, `Usage`, `ProviderCapabilities`). Provider-specific blocks (Claude
+  thinking, refusal-fallback markers) travel as `Part::Opaque` and are echoed only to their
+  own provider.
+- `OpenAiClient`: OpenAI Chat Completions and compatible servers (Ollama, vLLM, LM Studio,
+  OpenRouter, ...): streaming, tool calls, strict tool schemas when compatible, `response_format`
+  structured output. Config: `llm.provider: openai`, `llm.model`, `llm.base_url` /
+  `OPENAI_BASE_URL`, optional `OPENAI_API_KEY`, `llm.openai.{reasoning_effort,
+  max_tokens_field, structured_output}`. `LlmConfig::build_provider()` builds the configured one.
+- Typed tools: `agent_llm::tool(name, description, |args: MyArgs, ctx| async { .. })`, schema
+  from `#[derive(JsonSchema)]`, input parsed with serde. Tools receive a `ToolContext` (sender,
+  roles, channel, conversation, peers).
+- `Llm` handle for workflow steps in ordinary handlers: `ask`, typed `extract::<T>`,
+  `classify(.., labels)` (native structured output where supported, prompted JSON + validation
+  otherwise), per-handle model/effort overrides.
+- `agent-llm` feature `testing`: in-process `MockProvider`/`MockReply` and HTTP mocks of both
+  APIs (`MockServer::{anthropic, openai}` with `testing::{anthropic, openai}` builders).
+- `agent-core`: `PeerClient` (`TurnContext::peer_client`), a cloneable handle for peer
+  discovery and tasks.
+- `agent-runtime`: `testing::start_ready` starts an agent and waits for `/readyz`; the Matrix
+  e2e tests use it instead of fixed sleeps (fixes a flaky restart test on slower runners).
+
+### Changed (breaking, `agent-llm` only)
+- `LlmProvider` takes a `ModelRequest` and streams neutral `StreamEvent`s (`TextDelta`,
+  `Notice`, `Done(Response)`); it also reports `name`, `model` and `capabilities`. `LlmRequest`,
+  `sse::Turn` and `StreamEvent::FallbackBoundary` are gone.
+- `run_chat(provider, tools, ctx, request, max_rounds, sink)`: takes a `&ToolContext` and a
+  `ModelRequest`; `ChatOutcome` adds `usage`, `model` and `tool_calls`.
+- `Tool::call(&self, input, ctx: &ToolContext)`; `ToolSet::definitions()` → `specs()`.
+- `build_messages` returns `Vec<Message>`.
+- serde_json and schemars use `preserve_order` (JSON objects keep insertion order; struct field
+  order is the generation order for structured output).
+
+Migration: implement tools with `agent_llm::tool(..)` or add the `ctx` parameter to
+`Tool::call`; replace `AnthropicClient::new(&cfg)` with `cfg.build_provider()` (returns
+`Arc<dyn LlmProvider>`); tests that used `examples/llm-agent/tests/common` can use
+`agent_llm::testing` (dev-dependency with `features = ["testing"]`).
+
 ## [1.0.1] - 2026-11-29
 
 ### Added

@@ -21,7 +21,7 @@ pub use a2a::{AgentMessage, PeerAgent, TaskClient, TaskRequest, TaskState, TaskS
 pub use agent::{Agent, InitContext};
 pub use card::{AgentCard, Skill};
 pub use channel::{Capabilities, ChannelAdapter};
-pub use context::{Command, TurnContext};
+pub use context::{Command, PeerClient, TurnContext};
 pub use error::{Error, Result};
 pub use handler::{Handler, Ignore};
 pub use middleware::{Middleware, MiddlewareStack, Next};
@@ -44,7 +44,7 @@ pub mod prelude {
         MessageKind, Middleware, MiddlewareStack, Next, Outgoing, Reply, Result, Router, Sender,
         Skill, ThreadId, TurnContext,
     };
-    pub use crate::{AgentMessage, PeerAgent, TaskRequest, TaskState, TaskStatus};
+    pub use crate::{AgentMessage, PeerAgent, PeerClient, TaskRequest, TaskState, TaskStatus};
     pub use crate::{ApprovalRule, GuardDecision, OutboundGuard};
     pub use async_trait::async_trait;
 }

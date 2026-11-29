@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use agent_core::prelude::*;
 use async_trait::async_trait;
-use serde_json::{Value, json};
 
 use crate::chat::{ChatSink, NullSink, run_chat};
-use crate::{LlmConfig, LlmProvider, ToolSet};
+use crate::model::{Message, ModelRequest, Role};
+use crate::{LlmConfig, LlmProvider, ToolContext, ToolSet};
 
 const ERROR_TEXT: &str = "Sorry, I couldn't answer that right now.";
 
@@ -56,11 +56,16 @@ impl Handler for LlmHandler {
         }
         let messages = if is_task {
             // Tasks are self-contained: no chat history.
-            vec![json!({ "role": "user", "content": input })]
+            vec![Message::user(input)]
         } else {
             build_messages(ctx.history(), msg, &input)
         };
-        let system = self.system(ctx);
+        let request = ModelRequest {
+            system: self.system(ctx),
+            messages,
+            ..ModelRequest::default()
+        };
+        let tool_ctx = ToolContext::from_turn(ctx, msg);
 
         // Tasks and channels without edits: one reply at the end.
         if is_task || !ctx.capabilities().edits {
@@ -68,8 +73,8 @@ impl Handler for LlmHandler {
             let result = run_chat(
                 self.provider.as_ref(),
                 &self.tools,
-                &system,
-                messages,
+                &tool_ctx,
+                request,
                 self.max_tool_rounds,
                 &mut NullSink,
             )
@@ -101,8 +106,8 @@ impl Handler for LlmHandler {
         let result = run_chat(
             self.provider.as_ref(),
             &self.tools,
-            &system,
-            messages,
+            &tool_ctx,
+            request,
             self.max_tool_rounds,
             &mut sink,
         )
@@ -193,7 +198,7 @@ impl ChatSink for StreamingSink<'_> {
 /// Conversation for the model: recent history (same thread) as alternating user/assistant
 /// text, then the current message. In group conversations user turns are prefixed with the
 /// sender's name so the model can tell people apart.
-pub fn build_messages(history: &[HistoryEntry], msg: &Envelope, input: &str) -> Vec<Value> {
+pub fn build_messages(history: &[HistoryEntry], msg: &Envelope, input: &str) -> Vec<Message> {
     let group = !msg.direct;
     let name = |sender: &Sender| {
         sender
@@ -206,8 +211,8 @@ pub fn build_messages(history: &[HistoryEntry], msg: &Envelope, input: &str) -> 
         None => e.thread.is_none(),
     };
 
-    let mut turns: Vec<(&'static str, String)> = Vec::new();
-    let mut push = |role: &'static str, text: String| match turns.last_mut() {
+    let mut turns: Vec<(Role, String)> = Vec::new();
+    let mut push = |role: Role, text: String| match turns.last_mut() {
         Some((last, prev)) if *last == role => {
             prev.push_str("\n\n");
             prev.push_str(&text);
@@ -219,11 +224,11 @@ pub fn build_messages(history: &[HistoryEntry], msg: &Envelope, input: &str) -> 
             continue;
         }
         if e.from_agent {
-            push("assistant", e.text.clone());
+            push(Role::Assistant, e.text.clone());
         } else if group {
-            push("user", format!("{}: {}", name(&e.sender), e.text));
+            push(Role::User, format!("{}: {}", name(&e.sender), e.text));
         } else {
-            push("user", e.text.clone());
+            push(Role::User, e.text.clone());
         }
     }
     let current = if group {
@@ -231,13 +236,19 @@ pub fn build_messages(history: &[HistoryEntry], msg: &Envelope, input: &str) -> 
     } else {
         input.to_owned()
     };
-    push("user", current);
+    push(Role::User, current);
 
     // The conversation must start with a user turn.
-    let start = turns.iter().position(|(r, _)| *r == "user").unwrap_or(0);
-    turns[start..]
+    let start = turns
         .iter()
-        .map(|(role, text)| json!({ "role": role, "content": text }))
+        .position(|(r, _)| *r == Role::User)
+        .unwrap_or(0);
+    turns
+        .drain(start..)
+        .map(|(role, text)| match role {
+            Role::User => Message::user(text),
+            Role::Assistant => Message::assistant(text),
+        })
         .collect()
 }
 
@@ -294,9 +305,9 @@ mod tests {
         assert_eq!(
             msgs,
             vec![
-                json!({"role": "user", "content": "hi"}),
-                json!({"role": "assistant", "content": "hello!"}),
-                json!({"role": "user", "content": "how are you?"}),
+                Message::user("hi"),
+                Message::assistant("hello!"),
+                Message::user("how are you?"),
             ],
             "leading assistant turns are dropped"
         );
@@ -311,7 +322,7 @@ mod tests {
         let msgs = build_messages(&history, &current("@a what's good?", false), "what's good?");
         assert_eq!(msgs.len(), 1);
         assert_eq!(
-            msgs[0]["content"],
+            msgs[0].text(),
             "@alice:x: lunch?\n\n@carol:x: sure\n\nBob: what's good?"
         );
     }
@@ -326,7 +337,7 @@ mod tests {
             in_thread,
         ];
         let msg = current("reply", true).in_thread("root");
-        let text = build_messages(&history, &msg, "reply")[0]["content"].clone();
+        let text = build_messages(&history, &msg, "reply")[0].text();
         assert_eq!(text, "root msg\n\nin thread\n\nreply");
     }
 }

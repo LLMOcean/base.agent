@@ -32,6 +32,8 @@ http:
 
 agent:
   llm:
+    # provider: openai          # OpenAI-compatible server instead of Claude; then set
+    # base_url: http://localhost:11434/v1   # (Ollama) and a model with tool calling
     model: claude-opus-5-5
     effort: medium            # low for quick chat, high for harder questions
     max_tokens: 64000
