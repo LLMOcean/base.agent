@@ -34,6 +34,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 - `LlmHandler::{with_system_prompt, with_template, tools}`.
 - `scripts/new-agent.sh --llm`: start a fork from the LLM agent template (CI checks it builds,
   lints and passes its test).
+- Tool safety (`agent_llm::safety`, `LlmAgent` config `tools:` and `limits:`): tools filtered
+  by the sender's roles (never offered to the model otherwise); approval-gated tools post a
+  request and run only after an approver's ✅ / `!approve <id>` (❌, expiry and agent tasks
+  return an error to the model); per-message tool-call cap; per-user daily token budget (in
+  memory); tool output marked untrusted in the system prompt. `LlmHandler::{with_tool_policy,
+  with_limits}`; `ToolContext::approvals`; `ToolSet::all`.
+- Approvals while a handler waits (`agent_core::approval`): `TurnContext::approval_handle`,
+  `ApprovalHandle::request`, `ApprovalClient`/`ApprovalWait`/`ApprovalDecision`,
+  `approval_key`. The runtime's `ApprovalBroker` hands decisions straight to the waiting
+  handler (the conversation worker is busy with it), using the `access:` roles and the
+  no-self-approval rule.
+- Dev stack: Matrix account `e2e-tools` for the tool-approval e2e test.
 - `agent-core`: `PeerClient` (`TurnContext::peer_client`), a cloneable handle for peer
   discovery and tasks.
 - `agent-runtime`: `testing::start_ready` starts an agent and waits for `/readyz`; the Matrix

@@ -48,6 +48,10 @@ agent:
   # knowledge:                # documents the model can search (search_knowledge tool)
   #   path: docs
   #   include: ["**/*.md"]
+  # tools:                    # who may use which tool; which need an approver's ✅
+  #   roles: { "demo__roll_*": [admin] }
+  #   approval: { "demo__lookup_order": { approvers: [admin] } }
+  # limits: { max_tool_calls: 25, daily_tokens_per_user: 200000 }
   mcp:
     servers:
       - name: demo

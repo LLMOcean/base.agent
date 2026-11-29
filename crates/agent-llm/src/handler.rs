@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use agent_core::prelude::*;
 use async_trait::async_trait;
 
-use crate::chat::{ChatSink, NullSink, run_chat};
+use crate::chat::{ChatOutcome, ChatSink, NullSink, run_chat};
 use crate::model::{Message, ModelRequest, Role};
+use crate::safety::{Limits, TokenBudget, ToolPolicy};
 use crate::{LlmConfig, LlmProvider, ToolContext, ToolSet};
 
 const ERROR_TEXT: &str = "Sorry, I couldn't answer that right now.";
@@ -20,6 +21,9 @@ pub struct LlmHandler {
     tools: ToolSet,
     system_prompt: String,
     template: Option<String>,
+    policy: Arc<ToolPolicy>,
+    limits: Limits,
+    budget: Option<Arc<TokenBudget>>,
     max_tool_rounds: u32,
     edit_interval: Duration,
 }
@@ -31,6 +35,9 @@ impl LlmHandler {
             tools,
             system_prompt: config.system_prompt.clone(),
             template: None,
+            policy: Arc::default(),
+            limits: Limits::default(),
+            budget: None,
             max_tool_rounds: config.max_tool_rounds,
             edit_interval: Duration::from_millis(config.stream_edit_interval_ms),
         }
@@ -50,6 +57,31 @@ impl LlmHandler {
     pub fn with_template(mut self, template: impl Into<String>) -> Self {
         self.template = Some(template.into());
         self
+    }
+
+    /// Who may use which tool, and which tools need approval (see [`crate::safety`]).
+    #[must_use]
+    pub fn with_tool_policy(mut self, policy: ToolPolicy) -> Self {
+        self.policy = Arc::new(policy);
+        self
+    }
+
+    /// Per-message and per-user limits. Clones share the daily budget.
+    #[must_use]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.budget = (limits.daily_tokens_per_user > 0)
+            .then(|| Arc::new(TokenBudget::new(limits.daily_tokens_per_user)));
+        self.limits = limits;
+        self
+    }
+
+    fn record(&self, user: &str, outcome: &ChatOutcome) {
+        if let Some(budget) = &self.budget {
+            budget.record(
+                user,
+                outcome.usage.input_tokens + outcome.usage.output_tokens,
+            );
+        }
     }
 
     /// The tools this handler offers.
@@ -103,14 +135,32 @@ impl Handler for LlmHandler {
             messages,
             ..ModelRequest::default()
         };
-        let tool_ctx = ToolContext::from_turn(ctx, msg);
+        let user = format!("{}/{}", msg.channel, msg.sender.id);
+        if self.budget.as_ref().is_some_and(|b| !b.allows(&user)) {
+            tracing::info!(target: "audit", event = "llm_budget_exhausted", sender = %msg.sender.id,
+                channel = %msg.channel, "limit");
+            let text =
+                "You've reached today's usage limit for this assistant. Please try again tomorrow.";
+            return if is_task {
+                Err(Error::handler("daily token budget exhausted"))
+            } else {
+                Ok(Reply::text(text))
+            };
+        }
+        let mut tool_ctx = ToolContext::from_turn(ctx, msg);
+        if is_task {
+            tool_ctx.approvals = None; // no human in an agent-to-agent task
+        }
+        let tools = self
+            .policy
+            .apply(&self.tools, &tool_ctx, self.limits.max_tool_calls);
 
         // Tasks and channels without edits: one reply at the end.
         if is_task || !ctx.capabilities().edits {
             let _ = ctx.typing(msg, true).await;
             let result = run_chat(
                 self.provider.as_ref(),
-                &self.tools,
+                &tools,
                 &tool_ctx,
                 request,
                 self.max_tool_rounds,
@@ -119,10 +169,13 @@ impl Handler for LlmHandler {
             .await;
             let _ = ctx.typing(msg, false).await;
             return match result {
-                Ok(outcome) => Ok(Reply::Message(Content::markdown(
-                    outcome.text.clone(),
-                    outcome.text,
-                ))),
+                Ok(outcome) => {
+                    self.record(&user, &outcome);
+                    Ok(Reply::Message(Content::markdown(
+                        outcome.text.clone(),
+                        outcome.text,
+                    )))
+                }
                 Err(e) if is_task => Err(Error::handler(format!("llm: {e}"))),
                 Err(e) => {
                     tracing::warn!(error = %e, "llm request failed");
@@ -143,7 +196,7 @@ impl Handler for LlmHandler {
         };
         let result = run_chat(
             self.provider.as_ref(),
-            &self.tools,
+            &tools,
             &tool_ctx,
             request,
             self.max_tool_rounds,
@@ -152,7 +205,10 @@ impl Handler for LlmHandler {
         .await;
         let _ = ctx.typing(msg, false).await;
         let text = match result {
-            Ok(outcome) => outcome.text,
+            Ok(outcome) => {
+                self.record(&user, &outcome);
+                outcome.text
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "llm request failed");
                 match sink.last_answer() {

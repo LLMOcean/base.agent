@@ -9,6 +9,7 @@
 //! }
 //! ```
 
+mod approvals;
 pub mod config;
 mod guardrails;
 mod http;

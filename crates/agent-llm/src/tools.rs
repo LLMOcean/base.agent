@@ -88,6 +88,9 @@ pub struct ToolContext {
     pub direct: bool,
     /// Peer discovery and agent-to-agent tasks on this channel; `None` outside a chat turn.
     pub peers: Option<PeerClient>,
+    /// Human approval in this conversation; `None` where nobody can approve (agent tasks,
+    /// tests, background jobs).
+    pub approvals: Option<ApprovalHandle>,
 }
 
 impl ToolContext {
@@ -100,6 +103,7 @@ impl ToolContext {
             conversation: msg.conversation.clone(),
             direct: msg.direct,
             peers: Some(ctx.peer_client()),
+            approvals: ctx.approval_handle(msg),
         }
     }
 
@@ -116,6 +120,7 @@ impl ToolContext {
             conversation: "local".into(),
             direct: true,
             peers: None,
+            approvals: None,
         }
     }
 
@@ -232,6 +237,11 @@ impl ToolSet {
 
     pub fn names(&self) -> Vec<&str> {
         self.tools.iter().map(|t| t.name()).collect()
+    }
+
+    /// All tools, in the order added.
+    pub fn all(&self) -> &[Arc<dyn Tool>] {
+        &self.tools
     }
 
     pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {

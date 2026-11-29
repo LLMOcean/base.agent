@@ -5,22 +5,10 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 
 use crate::access::{AccessConfig, AccessPolicy, ApprovalRule};
+use crate::approval::{approval_key, audit, display, short_id};
 use crate::{
     Command, Content, Envelope, Error, Handler, MessageId, MessageKind, Reply, Result, TurnContext,
 };
-
-/// Reaction keys (emoji, or platform emoji names) that approve / deny a request.
-const APPROVE_KEYS: &[&str] = &[
-    "✅",
-    "✔️",
-    "✔",
-    "👍",
-    "white_check_mark",
-    "heavy_check_mark",
-    "+1",
-    "thumbsup",
-];
-const DENY_KEYS: &[&str] = &["❌", "✖️", "👎", "x", "-1", "thumbsdown", "no_entry"];
 
 /// Routes a message to a handler, enforcing the `access:` policy.
 ///
@@ -352,37 +340,6 @@ impl Router {
     }
 }
 
-fn display(msg: &Envelope) -> String {
-    msg.sender
-        .display_name
-        .clone()
-        .unwrap_or_else(|| msg.sender.id.clone())
-}
-
-fn short_id() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or_default();
-    let n = (u64::from(nanos) << 8) ^ COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{:06x}", n & 0xff_ffff)
-}
-
-/// Metadata-only audit event (target `audit`).
-fn audit(msg: &Envelope, event: &str, what: &str) {
-    tracing::info!(
-        target: "audit",
-        event,
-        what,
-        channel = %msg.channel,
-        sender = %msg.sender.id,
-        conversation = %msg.conversation,
-        "access"
-    );
-}
-
 #[async_trait]
 impl Handler for Router {
     async fn handle(&self, ctx: &mut TurnContext, msg: &Envelope) -> Result<Reply> {
@@ -394,10 +351,9 @@ impl Handler for Router {
             let Some(reaction) = msg.reaction.clone() else {
                 return Ok(Reply::None);
             };
-            let approve = APPROVE_KEYS.contains(&reaction.key.as_str());
-            if !approve && !DENY_KEYS.contains(&reaction.key.as_str()) {
+            let Some(approve) = approval_key(&reaction.key) else {
                 return Ok(Reply::None);
-            }
+            };
             let channel = msg.channel.clone();
             return self
                 .decide(

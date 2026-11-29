@@ -27,6 +27,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+use crate::approvals::ApprovalBroker;
 use crate::config::{PipelineConfig, Settings};
 use crate::http::{self, Status};
 use crate::tasks::TaskBroker;
@@ -40,6 +41,7 @@ struct Shared {
     permits: Semaphore,
     metrics: Arc<Metrics>,
     tasks: Arc<TaskBroker>,
+    approvals: Arc<ApprovalBroker>,
     guards: Vec<Arc<dyn agent_core::OutboundGuard>>,
 }
 
@@ -97,6 +99,7 @@ pub async fn run_with<A: Agent>(
 
     let mut router = Router::new();
     agent.routes(&mut router);
+    let access_policy = agent_core::AccessPolicy::new(access.clone());
     router.set_access(access);
     // Built-in guardrails first, then the agent's own middleware and guards.
     let mut stack = MiddlewareStack::new();
@@ -134,6 +137,7 @@ pub async fn run_with<A: Agent>(
         permits: Semaphore::new(runtime.max_concurrency.max(1)),
         metrics,
         tasks: TaskBroker::new(registry.clone()),
+        approvals: ApprovalBroker::new(access_policy, registry.clone()),
         guards,
     });
 
@@ -277,6 +281,10 @@ impl Dispatcher {
                 tracing::debug!(task_id, sender = %env.sender.id, "unsolicited task status dropped");
                 metrics.dropped(env.channel.as_str(), "unsolicited_status");
             }
+            return;
+        }
+        // Decisions on approvals a handler is waiting for bypass the (busy) conversation worker.
+        if self.shared.approvals.deliver(&env).await {
             return;
         }
         let Some(channel) = self.registry.get(&env.channel).cloned() else {
@@ -440,6 +448,7 @@ async fn process(
         let mut ctx = TurnContext::new(Arc::clone(&shared.identity), Arc::clone(channel))
             .with_history(history)
             .with_tasks(tasks)
+            .with_approvals(Arc::clone(&shared.approvals) as _)
             .with_guards(shared.guards.clone());
         let task = match AgentMessage::from_content(&env.content) {
             Some(AgentMessage::Task(task)) => Some(task),

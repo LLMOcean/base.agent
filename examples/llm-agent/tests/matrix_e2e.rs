@@ -2,7 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! The LLM agent on real Matrix (dev stack), with a mock Claude API and the real MCP demo
-//! server: alice sees one encrypted message that is edited until it holds the full answer.
+//! server: alice sees one encrypted message that is edited until it holds the full answer; and
+//! a tool that needs approval runs only after admin reacts ✅ to the agent's request.
 //!
 //! ```bash
 //! ./deploy/dev.sh up
@@ -205,6 +206,208 @@ async fn llm_reply_streams_into_matrix_via_edits() {
     stop.cancel();
     agent.await.unwrap();
     alice_sync.abort();
+    let _ = room.leave().await;
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dev stack: ./deploy/dev.sh up"]
+async fn gated_tool_runs_after_an_admin_reacts_on_matrix() {
+    use matrix_sdk::ruma::api::client::room::create_room::v3::Request as CreateRoom;
+    use matrix_sdk::ruma::events::reaction::ReactionEventContent;
+    use matrix_sdk::ruma::events::relation::Annotation;
+
+    const TOOLS_AGENT: &str = "@e2e-tools:localhost";
+    let homeserver = env("E2E_HOMESERVER", "http://localhost:8018");
+    let mock = MockServer::anthropic(vec![
+        response(
+            vec![tool_use(
+                0,
+                "toolu_1",
+                "demo__lookup_order",
+                &["{\"order_id\": \"4711\"}"],
+            )],
+            "tool_use",
+        ),
+        answer(&["Order 4711 has shipped."]),
+    ])
+    .await;
+    let run = format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let store = std::env::temp_dir().join(format!("base-agent-e2e-tools-{run}"));
+    let matrix = MatrixChannel::new(MatrixConfig {
+        enabled: true,
+        homeserver: homeserver.clone(),
+        user: TOOLS_AGENT.into(),
+        password: Some(env("E2E_TOOLS_PASSWORD", "e2e-tools-dev-password")),
+        device_name: "base-agent-e2e".into(),
+        store_path: store.clone(),
+        store_passphrase: Some("e2e".into()),
+        invite_allowlist: vec!["*:localhost".into()],
+        ..MatrixConfig::default()
+    })
+    .unwrap();
+    let mut cfg = LlmAgentConfig {
+        llm: LlmConfig {
+            api_key: Some("test-key".into()),
+            base_url: Some(mock.base_url.clone()),
+            ..LlmConfig::default()
+        },
+        mcp: McpConfig {
+            servers: vec![McpServerConfig {
+                name: "demo".into(),
+                command: Some(env!("CARGO_BIN_EXE_mcp-demo-server").into()),
+                ..McpServerConfig::default()
+            }],
+        },
+        ..LlmAgentConfig::default()
+    };
+    cfg.tools.approval.insert(
+        "demo__lookup_order".into(),
+        ApprovalRule::approvers(["admin"]),
+    );
+    let mut settings = Settings::default();
+    settings
+        .access
+        .roles
+        .insert("admin".into(), vec!["@admin:localhost".into()]);
+    let running = agent_runtime::testing::start_ready::<LlmAgent>(
+        AgentIdentity {
+            id: "e2e-tools".into(),
+            name: "Helper".into(),
+            user_ids: vec![],
+        },
+        cfg,
+        vec![Arc::new(matrix) as Arc<dyn ChannelAdapter>],
+        settings,
+        Duration::from_secs(90),
+    )
+    .await
+    .unwrap();
+    let stop = running.stop.clone();
+    let agent_task = tokio::spawn(async move { running.task.await.unwrap().unwrap() });
+
+    async fn login(homeserver: &str, user: &str, password: &str) -> matrix_sdk::Client {
+        let c = matrix_sdk::Client::builder()
+            .homeserver_url(homeserver)
+            .build()
+            .await
+            .unwrap();
+        c.matrix_auth()
+            .login_username(user, password)
+            .send()
+            .await
+            .unwrap();
+        c.sync_once(SyncSettings::default()).await.unwrap();
+        c
+    }
+    let alice = login(
+        &homeserver,
+        "alice",
+        &env("E2E_ALICE_PASSWORD", "alice-dev-password"),
+    )
+    .await;
+    let admin = login(
+        &homeserver,
+        "admin",
+        &env("E2E_ADMIN_PASSWORD", "admin-dev-password"),
+    )
+    .await;
+    let agent_id: OwnedUserId = TOOLS_AGENT.parse().unwrap();
+    let admin_id: OwnedUserId = "@admin:localhost".parse().unwrap();
+    let (tx, mut agent_msgs) = tokio::sync::mpsc::unbounded_channel();
+    let from_agent = agent_id.clone();
+    admin.add_event_handler(move |ev: OriginalSyncRoomMessageEvent| {
+        let (tx, from_agent) = (tx.clone(), from_agent.clone());
+        async move {
+            if ev.sender == from_agent
+                && let Some(text) = body(&ev.content.msgtype)
+            {
+                let _ = tx.send((ev.event_id.clone(), text));
+            }
+        }
+    });
+    let syncs: Vec<_> = [alice.clone(), admin.clone()]
+        .into_iter()
+        .map(|c| {
+            tokio::spawn(async move {
+                let _ = c.sync(SyncSettings::default()).await;
+            })
+        })
+        .collect();
+    let mut create = CreateRoom::new();
+    create.invite = vec![agent_id.clone(), admin_id.clone()];
+    create.name = Some(format!("tools {run}"));
+    let room = alice.create_room(create).await.unwrap();
+    let room_id = room.room_id().to_owned();
+    let admin_room = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(r) = admin.join_room_by_id(&room_id).await {
+                return r;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("admin could not join");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(Some(m)) = room.get_member(&agent_id).await
+                && *m.membership() == MembershipState::Join
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .expect("agent did not join");
+
+    room.send(RoomMessageEventContent::text_plain(
+        "!ask Where is order 4711?",
+    ))
+    .await
+    .unwrap();
+    type Rx = tokio::sync::mpsc::UnboundedReceiver<(matrix_sdk::ruma::OwnedEventId, String)>;
+    async fn next(rx: &mut Rx, pred: fn(&str) -> bool) -> (matrix_sdk::ruma::OwnedEventId, String) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let (id, text) = rx.recv().await.unwrap();
+                if pred(&text) {
+                    return (id, text);
+                }
+            }
+        })
+        .await
+        .expect("agent message not seen")
+    }
+    let (prompt_id, prompt) = next(&mut agent_msgs, |t| t.contains("needs approval")).await;
+    assert!(prompt.contains("demo__lookup_order"), "{prompt}");
+    assert!(mock.requests().len() == 1, "the tool loop is waiting");
+    admin_room
+        .send(ReactionEventContent::new(Annotation::new(
+            prompt_id,
+            "✅".into(),
+        )))
+        .await
+        .unwrap();
+    let (_, answer_text) = next(&mut agent_msgs, |t| t.contains("has shipped")).await;
+    eprintln!("admin approved by reaction; agent answered: {answer_text}");
+    let result = &mock.requests()[1].body["messages"][2]["content"][0];
+    assert_eq!(result["is_error"], false);
+    assert!(
+        result["content"].as_str().unwrap().contains("shipped"),
+        "the tool ran"
+    );
+
+    stop.cancel();
+    agent_task.await.unwrap();
+    syncs.iter().for_each(tokio::task::JoinHandle::abort);
     let _ = room.leave().await;
     let _ = std::fs::remove_dir_all(&store);
 }

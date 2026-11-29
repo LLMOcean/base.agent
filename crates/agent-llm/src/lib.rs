@@ -30,6 +30,7 @@ mod llm;
 pub mod mcp;
 pub mod model;
 mod openai;
+pub mod safety;
 pub mod schema;
 mod sse;
 #[cfg(feature = "testing")]
@@ -50,6 +51,7 @@ pub use model::{
     ToolSpec, Usage,
 };
 pub use openai::OpenAiClient;
+pub use safety::{Limits, ToolPolicy};
 pub use tools::{IntoToolOutput, Tool, ToolContext, ToolOutput, ToolSet, tool, validate};
 
 /// Re-exported for `#[derive(JsonSchema)]` on tool arguments and `extract` targets. The derive

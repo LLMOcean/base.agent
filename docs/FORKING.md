@@ -148,6 +148,10 @@ agent:
     servers:
       - name: tickets
         url: https://mcp.example.org/mcp
+  tools:                            # tool safety (tool-name globs)
+    roles: { "tickets__close_*": [support-lead] }      # others never see these tools
+    approval: { "tickets__refund": { approvers: [admin] } }  # runs after an admin's ✅
+  limits: { max_tool_calls: 25, daily_tokens_per_user: 200000 }
   # your extension's own keys go here too
 ```
 
@@ -169,8 +173,12 @@ async fn init(cfg: &ExtensionConfig, agent: &mut LlmAgentBuilder) -> Result<Self
 }
 ```
 
-Tools get a `ToolContext`: the sender, their roles, the conversation and a `PeerClient` for
-other agents. Replies stream by editing one message. The API key comes from `ANTHROPIC_API_KEY`
+Tools get a `ToolContext`: the sender, their roles, the conversation, a `PeerClient` for
+other agents and (in chats) an `ApprovalHandle`. Roles come from the `access:` section. An
+approval-gated tool posts "🔐 Tool `…` with `{…}` … needs approval" in the conversation and runs
+once an approver reacts ✅ (or `!approve <id>`); ❌, expiry or an agent-to-agent task (no human
+to ask) return an error to the model instead. Tool output is marked untrusted in the system
+prompt. Replies stream by editing one message. The API key comes from `ANTHROPIC_API_KEY`
 (or `OPENAI_API_KEY`; optional for local servers). Test against `agent_llm::testing` (mock model
 APIs) — the template's `agent/tests/agent.rs` shows how. Lower-level building blocks
 (`LlmHandler`, `run_chat`, `ToolSet`) work in any agent too. Full example:

@@ -133,7 +133,11 @@ All of fmt, clippy and tests must pass before a change is considered done.
   `Router::restrict`, `restrict_skill`, `require_approval` (config overrides) and
   `ctx.has_role(..)`. Never bypass the router's checks by calling handlers directly. Approvals
   live in memory (lost on restart, by design). New channels must deliver reactions as
-  `MessageKind::Reaction` envelopes (`Envelope::with_reaction`).
+  `MessageKind::Reaction` envelopes (`Envelope::with_reaction`). A handler that must wait for a
+  human mid-turn uses `ctx.approval_handle(msg)` (the runtime delivers decisions directly; never
+  wait for them through the conversation). LLM tools: `tools.roles` / `tools.approval` /
+  `limits` in the `LlmAgent` config (`agent_llm::safety`); approval-gated tools are refused in
+  agent-to-agent tasks.
 - **Guardrails:** inbound checks are `Middleware`; outbound checks implement `OutboundGuard`
   (return them from `Agent::outbound_guards`). Everything sent goes through `ctx.send`/`ctx.edit`
   so guards (incl. the built-in secret redaction) apply — don't call `ChannelAdapter::send` from

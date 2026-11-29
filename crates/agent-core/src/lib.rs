@@ -7,6 +7,7 @@
 pub mod a2a;
 pub mod access;
 mod agent;
+pub mod approval;
 mod card;
 mod channel;
 mod context;
@@ -30,6 +31,7 @@ pub use router::Router;
 /// Timestamp type used in envelopes (UTC).
 pub type Timestamp = chrono::DateTime<chrono::Utc>;
 pub use access::{AccessConfig, AccessPolicy, ApprovalRule};
+pub use approval::{ApprovalClient, ApprovalDecision, ApprovalHandle, ApprovalWait};
 pub use guard::{GuardDecision, OutboundGuard};
 pub use types::{
     AgentIdentity, ChannelId, Content, ConversationId, Envelope, HistoryEntry, MessageId,
@@ -45,6 +47,6 @@ pub mod prelude {
         Skill, ThreadId, TurnContext,
     };
     pub use crate::{AgentMessage, PeerAgent, PeerClient, TaskRequest, TaskState, TaskStatus};
-    pub use crate::{ApprovalRule, GuardDecision, OutboundGuard};
+    pub use crate::{ApprovalDecision, ApprovalHandle, ApprovalRule, GuardDecision, OutboundGuard};
     pub use async_trait::async_trait;
 }
