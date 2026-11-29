@@ -5,6 +5,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-29
+
+The LLM toolkit: build LLM agents from config (Claude on the Claude API, Bedrock or Vertex, or
+any OpenAI-compatible server), with tools, knowledge, tool safety, multi-agent delegation,
+metrics and evals. Breaking changes are limited to `agent-llm` (see "Changed"); core, runtime
+and channel APIs only gained additions. Guide: `docs/LLM.md`.
+
 ### Added
 - `agent-llm`: provider-neutral model layer (`agent_llm::model`: `Message`/`Part`,
   `ModelRequest`, `Response`, `Usage`, `ProviderCapabilities`). Provider-specific blocks (Claude
